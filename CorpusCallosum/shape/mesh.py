@@ -24,7 +24,7 @@ from plotly.io import write_html as plotly_write_html
 
 import FastSurferCNN.utils.logging as logging
 from CorpusCallosum.shape.contour import CCContour
-from CorpusCallosum.utils.colormaps import as_plotly_colorscale, get_colormap, with_neutral_range
+from CorpusCallosum.utils.colormaps import as_plotly_colorscale, get_colormap, resolve_color_range, with_neutral_range
 from FastSurferCNN.utils import AffineMatrix4x4, nibabelHeader, nibabelImage
 from FastSurferCNN.utils.common import update_docstring
 
@@ -182,9 +182,12 @@ class CCMesh(lapy.TriaMesh):
             return
 
         selected_cmap = get_colormap(colormap)
+        data_min: float | None = None
+        data_max: float | None = None
+        if thickness_overlay and self.mesh_vertex_colors is not None:
+            data_min, data_max = resolve_color_range(np.asarray(self.mesh_vertex_colors), color_range)
         if threshold is not None and thickness_overlay and self.mesh_vertex_colors is not None:
-            data_min = np.min(self.mesh_vertex_colors) if color_range is None else color_range[0]
-            data_max = np.max(self.mesh_vertex_colors) if color_range is None else color_range[1]
+            assert data_min is not None and data_max is not None
             neutral_range = (-threshold, threshold) if np.isscalar(threshold) else threshold
             selected_cmap = with_neutral_range(selected_cmap, (data_min, data_max), neutral_range)
         selected_colormap = as_plotly_colorscale(selected_cmap)
@@ -211,7 +214,7 @@ class CCMesh(lapy.TriaMesh):
             "lighting": dict(ambient=0.9, diffuse=0.1, roughness=0.3),
         }
 
-        if thickness_overlay and hasattr(self, "mesh_vertex_colors"):
+        if thickness_overlay and self.mesh_vertex_colors is not None:
             mesh_args.update(
                 {
                     "intensity": self.mesh_vertex_colors,  # Add intensity values for colorbar
@@ -233,13 +236,8 @@ class CCMesh(lapy.TriaMesh):
             )
 
             # Set the colorbar range
-            if color_range is not None:
-                mesh_args["cmin"] = color_range[0]
-                mesh_args["cmax"] = color_range[1]
-            else:
-                # Use data range if no explicit range is provided
-                mesh_args["cmin"] = np.min(self.mesh_vertex_colors)
-                mesh_args["cmax"] = np.max(self.mesh_vertex_colors)
+            mesh_args["cmin"] = data_min
+            mesh_args["cmax"] = data_max
         else:
             mesh_args["color"] = "lightsteelblue"
 
@@ -513,6 +511,7 @@ class CCMesh(lapy.TriaMesh):
     def from_contours(
             cls: type[Self],
             contours: list[CCContour],
+            *,
             smooth: int = 0,
     ) -> Self:
         """Create a surface mesh by triangulating between consecutive contours.
@@ -532,16 +531,15 @@ class CCMesh(lapy.TriaMesh):
         Raises
         ------
         ValueError
-            If two contours have the same z_position, or if contours have different numbers of points.
+            If contours have duplicate slice positions or different numbers of points.
 
         Notes
         -----
-        The function:
-        1. Places each contour's points at its z_position.
-        2. Creates triangles between adjacent contours.
-        3. Optionally applies smoothing.
+        Each contour's z_position determines its left-right coordinate. The mesh
+        connects consecutive contours, leaves both slab ends open, and optionally
+        smooths the surface while preserving those coordinates.
         """
-        # Check that no two contours share the same z_position
+        # Check that all contours have distinct slice positions.
         z_coordinates = np.array([contour.z_position for contour in contours])
         same_z_position = np.isclose(z_coordinates[:, None], z_coordinates[None, :])
         # filter for diagonal and duplicates
