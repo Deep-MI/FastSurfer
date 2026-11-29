@@ -558,10 +558,11 @@ do
   # map each time point input into base space. The raw input, not the cross_conform the base
   # template was built from: the --long run conforms this itself, so it should see the original
   # intensities rather than a second rescale of an already uchar image. The transforms are
-  # RAS-to-RAS, so the base geometry comes from --ref and not from the transform.
+  # RAS-to-RAS, so the base geometry comes from --ref and not from the transform. --keep-dtype
+  # keeps the input type, as mri_convert does, so a uchar input is not rescaled again.
   cmd="$python -m neuroreg.cli.vol2vol --in $mdir/mri/rawavg.mgz"
   cmd="$cmd --transform ${ltaXforms[$i]} --ref ${SUBJECTS_DIR}/$tid/mri/base_brainmask${extension}"
-  cmd="$cmd --interp $interpol --out $mdir/long_conform${extension}"
+  cmd="$cmd --interp $interpol --keep-dtype --out $mdir/long_conform${extension}"
   RunIt "$cmd" "$LF"
 done
 
