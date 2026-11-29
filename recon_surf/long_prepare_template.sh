@@ -433,11 +433,11 @@ reference_centroids="mni_icbm152_t1_tal_nlin_asym_09c"
 # The base grid, built from the conformed standard rather than copied from a time point: a 256 mm
 # field of view, axis aligned, centred on the world origin. The voxel size is the largest across
 # time points of each one's smallest side, which is the rule multireg's create_template_geometry
-# applies when it derives a grid itself, and mri_robust_template before it. Passing the grid is
-# only needed to keep it axis aligned, since the pre-posed volumes below are oblique, so it should
-# not quietly decide the resolution differently. It also does not depend on the order the time
-# points were given. Stating the orientation rather than inheriting it drops the float dust a
-# conformed header can carry.
+# applies when it derives a grid itself, and mri_robust_template before it, so it does not quietly
+# decide the resolution differently. It also does not depend on the order the time points were
+# given. Stating the orientation rather than inheriting it drops the float dust a conformed header
+# can carry. multireg needs it passed, since with the segreg poses below it would otherwise use
+# their 1 mm reference grid.
 base_vox=$(for v in "${normInVols[@]}" ; do
              $python -m neuroreg.cli.mri info --res "$v"
            done | awk '{s=$1; for(j=2;j<=NF;j++) if($j<s) s=$j
@@ -481,15 +481,14 @@ then
   cmd="$cmd --out ${SUBJECTS_DIR}/$tid/mri/orig.mgz"
   RunIt "$cmd" "$LF"
 
-  # 4. record the base geometry in the transform. segreg registers to a centroid set rather than
-  #    to an image, so it leaves the destination geometry empty, while multireg fills it in for
-  #    more than one time point. Consumers such as mri_fuse_segmentations read it, so both paths
-  #    should describe the base the same way.
+  # 4. record the base geometry in the transform. segreg writes the reference template grid
+  #    (1 mm) as the destination, which is the base grid only when base_vox is 1 mm.
+  #    Consumers such as mri_fuse_segmentations read it, so it has to describe the base.
   #    Written to a side file and moved into place, so a failure here cannot leave a transform
   #    behind that is half rewritten.
   tmplta="${SUBJECTS_DIR}/$tid/mri/transforms/${tpids[0]}_withgeom.lta"
   cmd="$python -m neuroreg.cli.lta convert ${ltaXforms[0]} $tmplta"
-  cmd="$cmd --dst-img ${SUBJECTS_DIR}/$tid/mri/base_brainmask${extension}"
+  cmd="$cmd --dst ${SUBJECTS_DIR}/$tid/mri/base_brainmask${extension}"
   RunIt "$cmd" "$LF"
   cmd="mv -f $tmplta ${ltaXforms[0]}"
   RunIt "$cmd" "$LF"
@@ -500,59 +499,33 @@ else #more than 1 time point:
   device_opt=""
   if [[ -n "$device" ]] && [[ "$device" != "auto" ]] ; then device_opt="--device $device" ; fi
 
-  # Put every time point into the reference centroid pose before co-registering them. Otherwise
-  # multireg opens by registering everything to one pseudo-randomly chosen time point, and the
-  # base inherits that time point's pose, so the same subject lands differently depending on
-  # which one was drawn. Pre-posing them removes that and makes the base upright, the same pose
-  # the single time point branch above produces.
-  #
-  # The pose is applied to the header only, so no interpolation happens here and multireg still
-  # does all of its own registering, including the opening round. The transforms are composed
-  # back onto the original time point geometry afterwards.
-  hdrInVols=()
+  # Pose every time point to the reference centroids. multireg starts its robust registration
+  # from these poses and the base keeps their average, so the base is upright, the same pose the
+  # single time point branch above produces, and does not depend on which time point multireg
+  # draws as its pre-alignment target.
   preXforms=()
-  mrgXforms=()
   for ((i=0;i<${#tpids[@]};++i))
   do
     mdir="$SUBJECTS_DIR/$tid/long-inputs/${tpids[i]}"
     pre="${SUBJECTS_DIR}/$tid/mri/transforms/${tpids[i]}_prereg.lta"
     preXforms+=("$pre")
-    mrgXforms+=("${SUBJECTS_DIR}/$tid/mri/transforms/${tpids[i]}_prereg_to_${tid}.lta")
-    hdr="$mdir/cross_brainmask_prereg${extension}"
-    hdrInVols+=("$hdr")
-
     cmd="$python -m neuroreg.cli.segreg --seg $mdir/cross_aparc+aseg.orig${extension}"
     cmd="$cmd --centroids $reference_centroids --dof 6 --lta $pre"
-    RunIt "$cmd" "$LF"
-
-    cmd="$python -m neuroreg.cli.vol2vol --in ${normInVols[i]} --transform $pre"
-    cmd="$cmd --header-only --out $hdr"
     RunIt "$cmd" "$LF"
   done
 
   # robust co-registration of all time points into an unbiased mid-space, creating the
-  # 'mean/median' norm (brainmask) volume and the forward transforms (tp -> base). The base grid
-  # has to be passed explicitly because the pre-posed volumes are oblique, and the one multireg
-  # would derive by averaging their direction cosines would be oblique too, which the base run
-  # would reject as unconformed:
-  cmd="$python -m neuroreg.cli.multireg --mov ${hdrInVols[*]}"
-  cmd="$cmd --lta ${mrgXforms[*]}"
+  # 'mean/median' norm (brainmask) volume and the forward transforms (tp -> base) on the base
+  # grid. --allow-diff-vox-size because time points conformed to different voxel sizes are
+  # warned about above, not rejected; the base grid then has the coarsest size:
+  cmd="$python -m neuroreg.cli.multireg --mov ${normInVols[*]}"
+  cmd="$cmd --ixforms ${preXforms[*]}"
+  cmd="$cmd --lta ${ltaXforms[*]}"
   cmd="$cmd --template ${SUBJECTS_DIR}/$tid/mri/base_brainmask${extension}"
   cmd="$cmd --template-geom $base_geom"
   cmd="$cmd --average ${robust_template_avg_arg}"
-  cmd="$cmd --sat 4.685 --keep-dtype $device_opt"
+  cmd="$cmd --sat 4.685 --keep-dtype --allow-diff-vox-size $device_opt"
   RunIt "$cmd" "$LF"
-
-  # compose the pre-pose back in, so the transforms map the original time point and not the
-  # pre-posed copy. 'lta concat A B' applies A first, and carries the geometry of A's source and
-  # B's destination. The pre-posed volumes have served their purpose once this is done.
-  for ((i=0;i<${#tpids[@]};++i))
-  do
-    cmd="$python -m neuroreg.cli.lta concat ${preXforms[i]} ${mrgXforms[i]} ${ltaXforms[i]}"
-    RunIt "$cmd" "$LF"
-    cmd="rm -f ${mrgXforms[i]} ${hdrInVols[i]}"
-    RunIt "$cmd" "$LF"
-  done
 
   # create the 'mean/median' input (orig) volume by reusing the transforms above (no
   # registration, --noit); the per-tp LTAs carry the base geometry so orig.mgz lands on
@@ -561,7 +534,7 @@ else #more than 1 time point:
   cmd="$python -m neuroreg.cli.multireg --mov ${subjInVols[*]}"
   cmd="$cmd --average ${robust_template_avg_arg}"
   cmd="$cmd --ixforms ${ltaXforms[*]}"
-  cmd="$cmd --noit --keep-dtype"
+  cmd="$cmd --noit --keep-dtype --allow-diff-vox-size"
   t1=${SUBJECTS_DIR}/$tid/mri/orig.mgz
   cmd="$cmd --template $t1 $device_opt"
   RunIt "$cmd" "$LF"
