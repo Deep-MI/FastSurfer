@@ -33,6 +33,8 @@ import yaml
 from FastSurferCNN.utils import Plane, logging
 from FastSurferCNN.utils.parser_defaults import FASTSURFER_ROOT
 
+MISSING_CHECKPOINTS_PATH_GENERIC = "the checkpoint_paths.yaml of the module"
+
 if TYPE_CHECKING:
     from torch.optim import lr_scheduler as Scheduler
 else:
@@ -71,7 +73,7 @@ class CorruptedCheckpointError(RuntimeError):
         """
         self.mismatches = list(mismatches)
         self.config_file = config_file
-        where = config_file or "the checkpoint_paths.yaml of the module"
+        where = config_file or MISSING_CHECKPOINTS_PATH_GENERIC
         files = "\n".join(f"  {path}: md5 {actual}, published {md5}" for path, actual, md5 in self.mismatches)
         super().__init__(
             f"Corrupted checkpoint files, their md5 does not match the published file:\n{files}\n"
@@ -755,9 +757,23 @@ def get_module_checkpoints(module: str, *paths: Path | str, on_mismatch: OnMisma
     -------
     list[Path]
         The path of each checkpoint, relative paths resolved against the FastSurfer root directory.
+
+    Raises
+    ------
+    CorruptedCheckpointError
+        If on_mismatch is "raise" and existing checkpoints do not match, naming the checkpoint_paths.yaml of module.
     """
     config_file = get_config_file(module)
     urls = load_checkpoint_config_defaults("url", config_file)
     published = load_checkpoint_config_defaults("checkpoint", config_file).values()
     checkpoints = to_checkpoint_files(*paths, published=published)
-    return get_checkpoints(*checkpoints, urls=urls, on_mismatch=on_mismatch)
+    try:
+        return get_checkpoints(*checkpoints, urls=urls, on_mismatch=on_mismatch)
+    except CorruptedCheckpointError as e:
+        if e.config_file is None:
+            e.config_file = config_file
+            where = str(config_file)
+            if config_file.is_relative_to(FASTSURFER_ROOT):
+                where = "FASTSURFER_ROOT/" + str(config_file.relative_to(FASTSURFER_ROOT))
+            e.args = (str(e.args[0]).replace(MISSING_CHECKPOINTS_PATH_GENERIC, where), ) + e.args[1:]
+        raise

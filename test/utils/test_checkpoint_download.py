@@ -386,3 +386,37 @@ def test_an_upper_case_md5_in_the_config_is_accepted(tmp_path):
 )
 def test_the_shipped_configs_have_valid_md5s(config):
     checkpoint.load_checkpoint_config(config)
+
+
+def test_get_module_checkpoints_names_the_module_yaml_in_the_error(monkeypatch, tmp_path):
+    """
+    A corrupted checkpoint stops inference with an error that names the yaml of the module, which is
+    the file to update for a checkpoint that is meant to differ.
+    """
+    config = write_config(tmp_path, f'md5: "{WEIGHTS_MD5}"')
+    monkeypatch.setattr(checkpoint, "get_config_file", lambda module: config)
+    corrupted = tmp_path / "a.pkl"
+    corrupted.write_bytes(b"old weights")
+    calls = stub_get(monkeypatch, [AssertionError("a file on disk must not be downloaded")])
+
+    with pytest.raises(checkpoint.CorruptedCheckpointError) as failure:
+        checkpoint.get_module_checkpoints("FastSurferCNN", corrupted)
+
+    assert failure.value.config_file == config
+    assert str(config) in str(failure.value), "the error names the yaml whose md5 to update"
+    assert str(corrupted) in str(failure.value) and WEIGHTS_MD5 in str(failure.value)
+    assert calls == []
+    assert corrupted.read_bytes() == b"old weights", "the file is not modified when the error is raised"
+
+
+def test_get_module_checkpoints_downloads_a_missing_checkpoint_from_the_module_yaml(monkeypatch, no_sleep, tmp_path):
+    """A missing checkpoint is downloaded from the urls in the yaml of the module, checked against its md5."""
+    config = write_config(tmp_path, f'md5: "{WEIGHTS_MD5}"')
+    monkeypatch.setattr(checkpoint, "get_config_file", lambda module: config)
+    missing = tmp_path / "a.pkl"
+    calls = stub_get(monkeypatch, [Reply(ok=True)])
+
+    assert checkpoint.get_module_checkpoints("FastSurferCNN", missing) == [missing]
+
+    assert [url.split("/")[2] for url, _ in calls] == ["host-a"]
+    assert missing.read_bytes() == b"weights"
