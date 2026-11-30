@@ -24,7 +24,8 @@
 #  to setup a base template for processing with a slightly modified version of run_fastsurfer.
 # 
 #  1. It obtains a brainmask on all time points for a specific subject
-#  2. It uses neuroreg's multireg to co-register all time points into a mid-space
+#  2. It uses neuroreg's multireg to co-register all time points into a mid-space (with --mni_base
+#     starting from rigid poses to the MNI centroids, so the base is upright)
 #     and sets up the base (subject template) directory with the aligned images the median image
 #     and the forward and backward rigid transformations
 # 
@@ -34,7 +35,6 @@
 #  Potential future things:
 #   - Check if a bias field correction before the registration is helpful.
 #   - Check if single view FastSurferVINN network is sufficient or if multi-view helps.
-#   - Check if centroid based alignment of the segmentation helps for initializing robust_template.
 #   - Maybe use intersection of tp masks as brainmask for base, as done in FreeSurfer.
 #   - Add flag for adding a new time point to an existing base/template.
 #
@@ -74,6 +74,7 @@ robust_template_avg_arg=1  # median for template creation (if more than 1 time p
 python="python3 -s" # avoid user-directory package inclusion
 sd="$SUBJECTS_DIR"
 device="" # torch device for neuroreg (empty/auto = let neuroreg pick GPU else CPU)
+mni_base="false" # pose the multi time point base to the MNI centroids instead of the mid-space
 
 # init variables that need to be passed
 tid=""
@@ -124,6 +125,12 @@ FLAGS:
                             The voxel size (whether set manually or derived)
                             determines whether the surfaces are processed with
                             highres options (below 1mm) or not.
+  --mni_base              Experimental: pose the base of more than one time point
+                            upright, by starting the co-registration from a
+                            rigid registration of each time point's segmentation
+                            to MNI centroids. By default the base lies in the
+                            mid-space of the time points. A single time point
+                            base is always posed upright this way.
   -h --help                Print Help
 
 Resource Options:
@@ -179,6 +186,7 @@ case $key in
   # device is passed through to run_prediction.py and also forwarded to neuroreg
   --device) run_pred_flags+=("$key" "$1") ; device="$1" ; shift ;;
   --threads|--threads_seg) threads="$1" ; shift ;;
+  --mni_base) mni_base="true" ;;
   --batch_size|--batch)
     if [[ "$key" == "--batch" ]]
     then
@@ -436,8 +444,9 @@ reference_centroids="mni_icbm152_t1_tal_nlin_asym_09c"
 # applies when it derives a grid itself, and mri_robust_template before it, so it does not quietly
 # decide the resolution differently. It also does not depend on the order the time points were
 # given. Stating the orientation rather than inheriting it drops the float dust a conformed header
-# can carry. multireg needs it passed, since with the segreg poses below it would otherwise use
-# their 1 mm reference grid.
+# can carry. It is the grid of the single time point base, and with --mni_base it is passed to
+# multireg, which would otherwise take the 1 mm reference grid of the segreg poses. Without
+# --mni_base, multireg derives the grid of the mid-space itself.
 base_vox=$(for v in "${normInVols[@]}" ; do
              $python -m neuroreg.cli.mri info --res "$v"
            done | awk '{s=$1; for(j=2;j<=NF;j++) if($j<s) s=$j
@@ -499,30 +508,31 @@ else #more than 1 time point:
   device_opt=""
   if [[ -n "$device" ]] && [[ "$device" != "auto" ]] ; then device_opt="--device $device" ; fi
 
-  # Pose every time point to the reference centroids. multireg starts its robust registration
-  # from these poses and the base keeps their average, so the base is upright, the same pose the
-  # single time point branch above produces, and does not depend on which time point multireg
-  # draws as its pre-alignment target.
-  preXforms=()
-  for ((i=0;i<${#tpids[@]};++i))
-  do
-    mdir="$SUBJECTS_DIR/$tid/long-inputs/${tpids[i]}"
-    pre="${SUBJECTS_DIR}/$tid/mri/transforms/${tpids[i]}_prereg.lta"
-    preXforms+=("$pre")
-    cmd="$python -m neuroreg.cli.segreg --seg $mdir/cross_aparc+aseg.orig${extension}"
-    cmd="$cmd --centroids $reference_centroids --dof 6 --lta $pre"
-    RunIt "$cmd" "$LF"
-  done
+  # With --mni_base, pose every time point to the reference centroids. multireg starts its robust
+  # registration from these poses and the base keeps their average, so the base is upright, the
+  # same pose the single time point branch above produces, on the base grid built above.
+  pose_opts=""
+  if [[ "$mni_base" == "true" ]] ; then
+    preXforms=()
+    for ((i=0;i<${#tpids[@]};++i))
+    do
+      mdir="$SUBJECTS_DIR/$tid/long-inputs/${tpids[i]}"
+      pre="${SUBJECTS_DIR}/$tid/mri/transforms/${tpids[i]}_prereg.lta"
+      preXforms+=("$pre")
+      cmd="$python -m neuroreg.cli.segreg --seg $mdir/cross_aparc+aseg.orig${extension}"
+      cmd="$cmd --centroids $reference_centroids --dof 6 --lta $pre"
+      RunIt "$cmd" "$LF"
+    done
+    pose_opts=" --ixforms ${preXforms[*]} --template-geom $base_geom"
+  fi
 
   # robust co-registration of all time points into an unbiased mid-space, creating the
-  # 'mean/median' norm (brainmask) volume and the forward transforms (tp -> base) on the base
-  # grid. --allow-diff-vox-size because time points conformed to different voxel sizes are
-  # warned about above, not rejected; the base grid then has the coarsest size:
-  cmd="$python -m neuroreg.cli.multireg --mov ${normInVols[*]}"
-  cmd="$cmd --ixforms ${preXforms[*]}"
+  # 'mean/median' norm (brainmask) volume and the forward transforms (tp -> base).
+  # --allow-diff-vox-size because time points conformed to different voxel sizes are warned
+  # about above, not rejected; the base grid then has the coarsest size:
+  cmd="$python -m neuroreg.cli.multireg --mov ${normInVols[*]}${pose_opts}"
   cmd="$cmd --lta ${ltaXforms[*]}"
   cmd="$cmd --template ${SUBJECTS_DIR}/$tid/mri/base_brainmask${extension}"
-  cmd="$cmd --template-geom $base_geom"
   cmd="$cmd --average ${robust_template_avg_arg}"
   cmd="$cmd --sat 4.685 --keep-dtype --allow-diff-vox-size $device_opt"
   RunIt "$cmd" "$LF"

@@ -63,6 +63,7 @@ t2s=()
 parallel="false"
 LF=""
 brun_flags=()
+prep_flags=() # flags only for long_prepare_template.sh
 python="python3 -s" # avoid user-directory package inclusion
 
 # Stage control
@@ -104,6 +105,11 @@ FLAGS:
                               with that T1's transform. Only the long_seg stage
                               uses them. Requires ABSOLUTE paths!
   --sd  <subjects_dir>      Output directory \$SUBJECTS_DIR (or pass via env var)
+  --mni_base                Experimental: pose the base of more than one time point
+                              upright, by starting the co-registration from a rigid
+                              registration of each time point's segmentation to MNI
+                              centroids. By default the base lies in the mid-space
+                              of the time points.
   --py <python_cmd>         Command for python, used in both pipelines.
                               Default: "$python"
                               (-s: do no search for packages in home directory)
@@ -244,6 +250,7 @@ case $key in
   --sd) sd="$1" ; export SUBJECTS_DIR="$1" ; shift  ;;
   --parallel|--parallel_seg|--parallel_surf) parallel="true" ; brun_flags+=("$key" "$1") ; shift ;;
   --py) python="$1" ; shift ;;
+  --mni_base) prep_flags+=("$key") ;;
   -h|--help) usage ; exit ;;
   --remove_suffix) echo "ERROR: The --remove_suffix option is not supported by long_prepare_template.sh" ; exit 1 ;;
   --sid|--t1|--t2)
@@ -445,7 +452,7 @@ if should_run_stage "prepare"; then
   log "Person-Template Setup $tid"
   cmda=("$reconsurfdir/long_prepare_template.sh"
        --tid "$tid" --t1s "${t1s[@]}" --tpids "${tpids[@]}"
-       --py "$python"
+       --py "$python" "${prep_flags[@]}"
        "${POSITIONAL_FASTSURFER[@]}")
   # run_it will exit the bash script if the command fails (with exit code 1)
   run_it "$LF" "${cmda[@]}"
