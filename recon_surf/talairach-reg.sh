@@ -232,8 +232,8 @@ else
     intermediate_talairach_lta=$intermediate_tal_file.auto.xfm.lta
     cmd=("${pin[@]}" $python -m "neuroreg.cli.lta" convert
          "$intermediate_tal_file.auto.xfm" "$intermediate_talairach_lta"
-         --src-img "$prealigned_name"
-         --dst-img "$FREESURFER_HOME/average/mni305.cor.mgz"
+         --src "$prealigned_name"
+         --dst "$FREESURFER_HOME/average/mni305.cor.mgz"
          --out-type vox2vox)
     run_it "$LF" "${cmd[@]}"
 
@@ -266,8 +266,8 @@ else
     # talairach.lta: convert to lta
     cmd=("${pin[@]}" $python -m "neuroreg.cli.lta" convert
          "$tal_file.xfm" "$tal_file.xfm.lta"
-         --src-img "$conformed_name"
-         --dst-img "$FREESURFER_HOME/average/mni305.cor.mgz"
+         --src "$conformed_name"
+         --dst "$FREESURFER_HOME/average/mni305.cor.mgz"
          --out-type vox2vox)
     run_it "$LF" "${cmd[@]}"
 
