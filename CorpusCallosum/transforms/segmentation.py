@@ -103,6 +103,16 @@ class CropAroundACPC(RandomizableTransform, MapTransform):
 
         first_key = keys_to_process[0]
         shape_i, shape_a = d[first_key].shape[2:4]
+        # Keep the crop inside the image: a negative start would wrap around in the slicing below and a stop beyond
+        # the image would make the padding in to_pad negative. The part of the crop box outside the image is
+        # background (it is padded back as background after inference).
+        crop_start_i, crop_stop_i = max(int(crop_start_i), 0), min(int(crop_stop_i), shape_i)
+        crop_start_a, crop_stop_a = max(int(crop_start_a), 0), min(int(crop_stop_a), shape_a)
+        if crop_stop_i <= crop_start_i or crop_stop_a <= crop_start_a:
+            raise ValueError(
+                f"The crop box around AC {ac_center} and PC {pc_center} does not overlap the image of shape "
+                f"{(shape_i, shape_a)} (I, A); the AC/PC localization likely failed."
+            )
         d["to_pad"] = crop_start_i, shape_i - crop_stop_i, crop_start_a, shape_a - crop_stop_a
 
         for key in keys_to_process:

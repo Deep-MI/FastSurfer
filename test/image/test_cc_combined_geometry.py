@@ -64,6 +64,36 @@ def test_padded_softlabels_are_background_probabilities():
     np.testing.assert_array_equal(labels[~inside], probabilities[~inside])
 
 
+class _UniformModel(torch.nn.Module):
+    def forward(self, inputs, scale_factor):
+        return torch.zeros((len(inputs), 3, *inputs.shape[-2:]), device=inputs.device)
+
+
+@pytest.mark.parametrize("ac, pc", [
+    ([0., 10., 120.], [0., 12., 100.]),   # crop box beyond the anterior edge and above the superior edge
+    ([0., 120., 15.], [0., 122., 5.]),    # crop box beyond the posterior and inferior edges (negative start)
+])
+def test_crop_box_at_the_image_border_is_clamped(ac, pc):
+    """AC/PC close to the border must neither wrap around nor produce negative padding."""
+    image = np.ones((9, 128, 128), dtype=np.float32)
+    labels, probabilities, crop_box = run_inference(
+        _UniformModel(), image, np.array(ac), np.array(pc), (1., 1.), device=torch.device("cpu"),
+    )
+    assert labels.shape[1:3] == probabilities.shape[1:3] == image.shape[1:]
+    (i_start, i_stop), (a_start, a_stop) = crop_box
+    assert 0 <= i_start < i_stop <= image.shape[1] and 0 <= a_start < a_stop <= image.shape[2]
+    np.testing.assert_allclose(probabilities.sum(axis=-1), 1.)
+
+
+def test_crop_box_outside_the_image_is_an_error():
+    """AC/PC far outside the image means the localization failed; this is reported instead of segmenting nothing."""
+    with pytest.raises(ValueError, match="does not overlap the image"):
+        run_inference(
+            _UniformModel(), np.ones((9, 128, 128), dtype=np.float32),
+            np.array([0., 400., 400.]), np.array([0., 400., 380.]), (1., 1.), device=torch.device("cpu"),
+        )
+
+
 def test_partial_metrics_produce_strict_json():
     """Failed or undefined measurements serialize as null throughout nested metrics."""
     metrics = {"slices": [None, {"curvature": np.array([np.nan, np.inf, -np.inf, 2.])}],
