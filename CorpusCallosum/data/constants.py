@@ -27,6 +27,7 @@ FSAVERAGE_REGISTRATION_LABELS = (
 FSAVERAGE_MIDPLANE_MM = 128.0
 # Width of the corpus callosum slab used for segmentation, measures, and surfaces.
 CC_ANALYSIS_WIDTH_MM = 5.0
+LOCALIZATION_RESOLUTION_MM = 1.0  # in-plane (I, A) resolution the AC/PC localization model was trained at
 CC_TEMPLATE_METADATA_FILENAME = "template_metadata.json"
 CC_LABEL = 192  # Label value for corpus callosum in segmentation
 FORNIX_LABEL = 250  # Label value for fornix in segmentation

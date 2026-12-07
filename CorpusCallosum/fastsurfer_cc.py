@@ -34,6 +34,7 @@ from CorpusCallosum.data.constants import (
     DEFAULT_INPUT_PATHS,
     DEFAULT_OUTPUT_PATHS,
     FORNIX_LABEL,
+    LOCALIZATION_RESOLUTION_MM,
     THIRD_VENTRICLE_LABEL,
 )
 from CorpusCallosum.data.read_write import convert_numpy_to_json_serializable, init_mgh_header
@@ -457,11 +458,14 @@ def localize_ac_pc(
         orig2midslab_vox2vox: AffineMatrix4x4,
         model_localization: DenseNet,
         resample_shape: Shape3d,
+        voxel_size: tuple[float, float] = (1., 1.),
 ) -> tuple[Vector2d, Vector2d]:
     """Localize anterior and posterior commissure points in the brain.
 
     Uses a trained model to detect AC and PC points in mid-sagittal slices,
-    using the third ventricle as an anatomical reference.
+    using the third ventricle as an anatomical reference. The localization model works on a fixed-size patch at the
+    resolution it was trained at (LOCALIZATION_RESOLUTION_MM), so the slab is resampled to that resolution in the
+    I and A axes for the localization and the detected points are mapped back to the midslab voxels.
 
     Parameters
     ----------
@@ -476,6 +480,8 @@ def localize_ac_pc(
         Trained model for AC-PC detection.
     resample_shape : 3-tuple of ints
         Shape of the analysis slab (number of slices, I, A); two context slices are added for the localization.
+    voxel_size : pair of floats, default=(1., 1.)
+        Voxel size of the midslab in the I and A axes in mm.
 
     Returns
     -------
@@ -485,11 +491,16 @@ def localize_ac_pc(
         PC voxel coordinates with shape (2,) containing its [I, A] (LIA axes 1 and 2) positions.
     """
     num_slices_to_analyze = resample_shape[0]
-    resample_shape = (num_slices_to_analyze + 2,) + resample_shape[1:]  # 2 for context slices
+    # midslab voxels -> localization voxels: same slices, I and A at the resolution of the localization model
+    # (midslab voxel i is at i * voxel_size mm from voxel 0, the localization grid shares voxel 0)
+    midslab2loc_scale = np.asarray(voxel_size, dtype=float) / LOCALIZATION_RESOLUTION_MM
+    orig2loc_vox2vox = np.diagflat([1., *midslab2loc_scale, 1.]) @ orig2midslab_vox2vox
+    loc_in_plane_shape = np.ceil(np.asarray(resample_shape[1:]) * midslab2loc_scale).astype(int)
+    resample_shape = (num_slices_to_analyze + 2, *map(int, loc_in_plane_shape))  # 2 for context slices
     _midslices_fut = thread_executor().submit(
         affine_transform,
         orig_data,
-        np.linalg.inv(orig2midslab_vox2vox),  # inverse is required for affine_transform
+        np.linalg.inv(orig2loc_vox2vox),  # inverse is required for affine_transform
         output_shape=resample_shape,
         order=2,  # quadratic spline interpolation
         mode="constant",
@@ -504,7 +515,7 @@ def localize_ac_pc(
     if np.any(third_ventricle_mask):
         third_ventricle_center = np.argwhere(third_ventricle_mask).mean(axis=0)
         third_ventricle_center_vox = apply_transform_to_pt(
-            third_ventricle_center, orig2midslab_vox2vox, inv=False,
+            third_ventricle_center, orig2loc_vox2vox, inv=False,
         )[1:]
     else:
         logger.warning(
@@ -521,7 +532,8 @@ def localize_ac_pc(
         third_ventricle_center_vox,
     )
 
-    return ac_coords, pc_coords
+    # localization voxels -> midslab voxels
+    return ac_coords / midslab2loc_scale, pc_coords / midslab2loc_scale
 
 
 def select_requested_slice_results(
@@ -947,6 +959,7 @@ def main(
             _orig2midslab_vox2vox(additional_context=2),
             _model_localization.result(),
             target_shape,
+            voxel_size=(float(vox_size[1]), float(vox_size[2])),
         )
         landmark_source = "model"
 
