@@ -24,7 +24,12 @@ from plotly.io import write_html as plotly_write_html
 
 import FastSurferCNN.utils.logging as logging
 from CorpusCallosum.shape.contour import CCContour
-from CorpusCallosum.utils.colormaps import as_plotly_colorscale, get_colormap, resolve_color_range, with_neutral_range
+from CorpusCallosum.utils.colormaps import (
+    as_plotly_colorscale,
+    get_colormap,
+    neutral_range_fraction,
+    resolve_color_range,
+)
 from FastSurferCNN.utils import AffineMatrix4x4, nibabelHeader, nibabelImage
 from FastSurferCNN.utils.common import update_docstring
 
@@ -310,8 +315,10 @@ class CCMesh(lapy.TriaMesh):
         if threshold is not None and thickness_overlay and self.mesh_vertex_colors is not None:
             assert data_min is not None and data_max is not None
             neutral_range = (-threshold, threshold) if np.isscalar(threshold) else threshold
-            selected_cmap = with_neutral_range(selected_cmap, (data_min, data_max), neutral_range)
-        selected_colormap = as_plotly_colorscale(selected_cmap)
+            neutral_fraction = neutral_range_fraction((data_min, data_max), neutral_range)
+        else:
+            neutral_fraction = None
+        selected_colormap = as_plotly_colorscale(selected_cmap, neutral_range=neutral_fraction)
 
         # Calculate data ranges and center
         xyz_min = self.v.min(axis=0)
