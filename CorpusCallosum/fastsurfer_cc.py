@@ -540,8 +540,12 @@ def select_requested_slice_results(
     slice_results: list[CCMeasuresDict | None],
     segmentation_depth: int,
     slice_selection: SliceSelection,
-) -> tuple[list[CCMeasuresDict | None], CCMeasuresDict | None]:
-    """Align successful results to requested slices and select the target slice."""
+) -> tuple[list[CCMeasuresDict | None], int | None, bool]:
+    """Align successful results to requested slices and select the target slice.
+
+    Returns the results in the order of the requested slices (None for failed slices), the position of the selected
+    result in that list, and whether it is a fallback: if the target slice failed, the nearest successful slice.
+    """
     results_by_slice = {result["slice_index"]: result for result in slice_results if result is not None}
     if slice_selection == "all":
         requested_slice_indices = list(range(segmentation_depth))
@@ -553,10 +557,19 @@ def select_requested_slice_results(
         selected_slice_idx = int(slice_selection)
         requested_slice_indices = [selected_slice_idx]
 
-    return (
-        [results_by_slice.get(idx) for idx in requested_slice_indices],
-        results_by_slice.get(selected_slice_idx),
-    )
+    requested_results = [results_by_slice.get(idx) for idx in requested_slice_indices]
+    target_position = requested_slice_indices.index(selected_slice_idx)
+    valid_positions = [i for i, result in enumerate(requested_results) if result is not None]
+    if not valid_positions:
+        return requested_results, None, False
+    selected_position = min(valid_positions, key=lambda i: (abs(i - target_position), i))
+    is_fallback = selected_position != target_position
+    if is_fallback:
+        logger.warning(
+            f"Morphometry of the middle CC slice {selected_slice_idx} failed; using the nearest successful slice "
+            f"{requested_results[selected_position]['slice_index']} instead."
+        )
+    return requested_results, selected_position, is_fallback
 
 
 def calculate_complete_contour_volume(
@@ -567,19 +580,6 @@ def calculate_complete_contour_volume(
     if num_failed_slices > 0 or len(contours) <= 1:
         return None
     return calculate_cc_volume_contour(contours, width=CC_ANALYSIS_WIDTH_MM)
-
-
-def selected_slice_output_error(
-    middle_slice_result: CCMeasuresDict | None,
-    orig_segmentation_requested: bool,
-) -> str | None:
-    """Return an error when subdivision-dependent output cannot be created."""
-    if orig_segmentation_requested and middle_slice_result is None:
-        return (
-            "The selected CC slice failed morphometry, so a FreeSurfer-compatible subdivided CC segmentation "
-            "could not be created. Partial per-slice results were saved where requested."
-        )
-    return None
 
 
 def segment_cc(
@@ -1046,7 +1046,7 @@ def main(
             slice_io_futures,
             cc_contours,
             num_failed_slices,
-            _result_slice_indices,
+            _,
         ) = recon_cc_surf_measures_multi(
             segmentation=cc_fn_seg_labels,
             slice_selection=slice_selection,
@@ -1073,12 +1073,12 @@ def main(
         cc_contours = []
         num_failed_slices = cc_fn_seg_labels.shape[0] if slice_selection == "all" else 1
 
-    requested_slice_results, middle_slice_result = select_requested_slice_results(
+    requested_slice_results, selected_slice_position, selected_slice_is_fallback = select_requested_slice_results(
         slice_results,
         cc_fn_seg_labels.shape[0],
         slice_selection,
     )
-    selected_slice_position = len(requested_slice_results) // 2 if middle_slice_result is not None else None
+    middle_slice_result = None if selected_slice_position is None else requested_slice_results[selected_slice_position]
     selected_slice_idx = middle_slice_result["slice_index"] if middle_slice_result is not None else None
 
     # Filter out failed results for aggregate processing while retaining the
@@ -1244,7 +1244,7 @@ def main(
     additional_metrics["subdivision_ratios"] = subdivisions
     additional_metrics["selected_morphometry_slice"] = selected_slice_idx
     additional_metrics["selected_morphometry_slice_position"] = selected_slice_position
-    additional_metrics["selected_morphometry_slice_is_fallback"] = False
+    additional_metrics["selected_morphometry_slice_is_fallback"] = selected_slice_is_fallback
     additional_metrics["contour_smoothing"] = contour_smoothing
     additional_metrics["slice_selection"] = slice_selection
     additional_metrics["midline_refine_shift_vox"] = float(midline_shift_vox)
@@ -1335,16 +1335,8 @@ def main(
         )
 
     # this waits for all io to finish
-    selected_slice_error = selected_slice_output_error(
-        middle_slice_result,
-        sd.has_attribute("cc_orig_segfile"),
-    )
-    if selected_slice_error is not None:
-        return_value: Literal[0] | str = selected_slice_error
-        success_str = "failed after"
-    else:
-        return_value = 0
-        success_str = "completed successfully in"
+    return_value: Literal[0] | str = 0
+    success_str = "completed successfully in"
     for fut in futures:
         e = fut.exception()
         if e and isinstance(e, Exception):
