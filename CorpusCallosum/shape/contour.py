@@ -866,7 +866,10 @@ class CCContour:
         ac_ras, pc_ras = apply_affine(slice_vox2ras, ac_pc_3d)
         endpoint_idx = find_cc_endpoints(contour_ras[:, 1:].T, ac_ras[1:], pc_ras[1:])
 
-        return cls(contour_ras[:, 1:], None, endpoint_idx, lr_position=slice_vox2ras[0, 3])
+        # the R position of the slice at the AC-PC midpoint, where the midplane is centered (an oblique slab, e.g. with
+        # --midplane_method center, has a different R at the in-slice origin)
+        lr_position = float((ac_ras[0] + pc_ras[0]) / 2)
+        return cls(contour_ras[:, 1:], None, endpoint_idx, lr_position=lr_position)
 
 
 def calculate_volume(contours: list[CCContour], width: float = CC_ANALYSIS_WIDTH_MM) -> float:

@@ -71,7 +71,7 @@ def make_parser() -> argparse.ArgumentParser:
                         required=True,
                         help="Directory for output files. Writes: "
                              "cc_mesh.html - Interactive 3D mesh visualization (HTML file) "
-                             "midslice_2d.png - 2D midslice visualization of the corpus callosum "
+                             "cc_thickness_2d.png - 2D midslice visualization of the corpus callosum "
                              "cc_mesh.vtk - VTK mesh file format "
                              "cc_mesh.fssurf - FreeSurfer surface file "
                              "cc_mesh_overlay.curv - FreeSurfer curvature overlay file "
@@ -85,7 +85,7 @@ def make_parser() -> argparse.ArgumentParser:
         "--resolution",
         type=float,
         default=1.0,
-        help="Legacy spacing in mm used when template contour files do not store slice positions.",
+        help="Slice spacing in mm for templates without template_metadata.json (which stores the slice positions).",
         metavar="RESOLUTION"
     )
     parser.add_argument(
@@ -98,13 +98,14 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--colormap",
         type=colormap_name,
-        default="red_to_yellow",
+        default=None,
         metavar="COLORMAP",
         help=(
             "Colormap progression from lower to higher values. "
-            f"Predefined options: {', '.join(PREDEFINED_COLORMAPS)}. "
+            f"Predefined options: {', '.join(PREDEFINED_COLORMAPS)} (append _r to reverse). "
             "Any registered Matplotlib colormap name is also accepted for PNG/Plotly HTML. "
-            "WhipperSnapPy snapshots use native heat colors, matching the diverging preset."
+            "Default: red_to_yellow for templates, a mode-specific colormap for --values_file. "
+            "WhipperSnapPy snapshots always use native heat colors, matching the diverging preset."
         ),
     )
     parser.add_argument(
@@ -162,7 +163,7 @@ def make_parser() -> argparse.ArgumentParser:
         type=nonnegative_float,
         default=None,
         metavar="VALUE",
-        help=("Show values with absolute magnitude below VALUE in neutral gray. "
+        help=("Show values with abs(value) <= VALUE in neutral gray. "
               "Native snapshots also rescale colors above this absolute-value cutoff."),
     )
     parser.add_argument(
@@ -224,32 +225,30 @@ def _load_template_metadata(template_dir: Path) -> dict | None:
     return metadata
 
 
-def _template_midslice_position(template_dir: Path, two_d: bool) -> int:
-    """Return the selected contour position and reject incomplete 3D templates."""
+def _template_midslice_position(template_dir: Path) -> tuple[int, bool]:
+    """Return the position of the selected contour and whether the template has all requested slices.
+
+    If the selected slice failed, the nearest successful slice is used, as in the FastSurfer CC pipeline.
+    """
     indices = [idx for idx, _ in _indexed_thickness_files(template_dir)]
     metadata = _load_template_metadata(template_dir)
     if metadata is None:
-        return len(indices) // 2
+        return len(indices) // 2, True
 
     requested = [int(idx) for idx in metadata["requested_slice_indices"]]
     successful = [int(idx) for idx in metadata["successful_slice_indices"]]
     selected = int(metadata["selected_slice_index"])
     if successful != indices:
         raise ValueError(
-            "CC template metadata does not match the available thickness files: "
-            f"metadata lists {successful}, files contain {indices}."
+            "CC template metadata does not match the available thickness files (use a new template directory for "
+            f"each run): metadata lists {successful}, files contain {indices}."
         )
-    if selected not in indices:
-        raise ValueError(
-            f"The selected anatomical slice {selected} is missing from this incomplete CC template; "
-            "a neighboring slice will not be substituted."
+    position = min(range(len(indices)), key=lambda i: (abs(indices[i] - selected), i))
+    if indices[position] != selected:
+        logger.warning(
+            f"The selected CC slice {selected} is missing from the template; using slice {indices[position]}."
         )
-    if not two_d and successful != requested:
-        missing = [idx for idx in requested if idx not in successful]
-        raise ValueError(
-            f"Cannot create a full-slab 3D visualization from an incomplete CC template; missing slices: {missing}."
-        )
-    return indices.index(selected)
+    return position, successful == requested
 
 
 def load_contours_from_template_dir(
@@ -344,12 +343,19 @@ def _upright_reference_from_template(
     return None, None
 
 
+def _symmetric_color_range(values: np.ndarray) -> tuple[float, float] | None:
+    """Return (-M, M) for the largest finite absolute value M, or None without finite non-zero values."""
+    values = np.asarray(values, dtype=float)
+    magnitude = float(np.max(np.abs(values[np.isfinite(values)]), initial=0.0))
+    return (-magnitude, magnitude) if magnitude > 0 else None
+
+
 def main(
         template_dir: str | Path | None,
         output_dir: str | Path,
         resolution: float = 1.0,
         smoothing_window: int = 5,
-        colormap: str = "red_to_yellow",
+        colormap: str | None = None,
         color_range: tuple[float, float] | None = None,
         legend: str | None = None,
         twoD: bool = False,
@@ -374,6 +380,8 @@ def main(
 
     if values_file is not None:
         plot_values = load_plot_values(values_file)
+        if colormap == "diverging" and color_range is None and not log_scale:
+            color_range = _symmetric_color_range(plot_values)
         contour = load_fsaverage_cc_template()
         if smoothing_window > 0:
             contour.smooth_contour(window_size=smoothing_window)
@@ -405,8 +413,16 @@ def main(
         template_dir, resolution=resolution, smoothing_window=smoothing_window,
     )
 
+    # the snapshot only gets a colormap the user selected, it always uses its native heat colors
+    snapshot_colormap = colormap
+    colormap = colormap or "red_to_yellow"
+    if colormap == "diverging" and color_range is None:
+        # like the native snapshot, the diverging colors are symmetric around zero
+        color_range = _symmetric_color_range(np.concatenate([c.get_thickness_profile() for c in contours]))
+
     # 2D visualization
-    mid_contour = contours[_template_midslice_position(template_dir, twoD)]
+    midslice_position, template_is_complete = _template_midslice_position(template_dir)
+    mid_contour = contours[midslice_position]
 
     logger.info(f"Writing output to {output_dir / 'cc_thickness_2d.png'}")
 
@@ -424,6 +440,9 @@ def main(
     )
     plt.close(figure)
     if twoD:
+        return 0
+    if not template_is_complete:
+        logger.warning("Skipping 3D outputs: the template is missing slices, so it does not cover the full slab.")
         return 0
     if len(contours) < 2:
         logger.warning(
@@ -471,7 +490,7 @@ def main(
     surface_mesh.write_morph_data(str(output_dir / "cc_mesh_overlay.curv"))
     freeview_mesh.snap_cc_picture(
         str(output_dir / "cc_mesh_snap.png"), ref_header=header,
-        colormap=colormap, color_range=color_range, legend=legend, threshold=threshold,
+        colormap=snapshot_colormap, color_range=color_range, legend=legend, threshold=threshold,
     )
     logger.info(f"Writing 3D snapshot image to {output_dir / 'cc_mesh_snap.png'}")
     return 0

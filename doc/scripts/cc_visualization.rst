@@ -27,8 +27,10 @@ Native 3D Snapshot Color Controls
 
 The ``cc_mesh_snap.png`` output uses WhipperSnapPy's native heat palette.
 ``--colormap diverging`` selects the matching palette in PNG and Plotly HTML;
-other Matplotlib or legacy presets remain supported there, but produce a
-warning that native snapshots cannot use the selected palette.
+without ``--color_range``, it uses the symmetric range ``-M M`` of the largest
+absolute value, as the snapshot does. Other Matplotlib or legacy presets remain
+supported there, but produce a warning that native snapshots cannot use the
+selected palette.
 
 The following settings are forwarded to WhipperSnapPy:
 

@@ -190,6 +190,8 @@ def get_colormap(name: str) -> Colormap:
     negative values run cyan to dark blue and positive values run dark red to
     yellow. Any registered Matplotlib colormap name is also accepted.
     """
+    if name.endswith("_r") and name[:-2] in PREDEFINED_COLORMAPS:
+        return get_colormap(name[:-2]).reversed(name)
     if name == "diverging":
         return LinearSegmentedColormap.from_list(name, _WHIPPERSNAPPY_HEAT_COLORS)
     if name in _PREDEFINED_COLORS:
