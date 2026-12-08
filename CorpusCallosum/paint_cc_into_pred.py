@@ -503,9 +503,11 @@ if __name__ == "__main__":
         # an edited segmentation or an edited mask can leave labels outside the mask, the corpus callosum is trusted
         mask_image, mask_data = load_image(options.mask)
         # the mask is applied voxel by voxel, so it has to be on the same grid, up to float32 rounding of the affine
-        if mask_data.shape != pred_corrected.shape or not np.allclose(mask_image.affine, aseg_image.affine, atol=1e-4):
+        if mask_data.shape != pred_with_cc_filled.shape or not np.allclose(mask_image.affine, pred_image.affine,
+                                                                           atol=1e-4):
             sys.exit("Error: The mask and the segmentation are not on the same voxel grid.")
-        pred_corrected = mask_segmentation(pred_corrected, mask_data, float(np.prod(voxel_size)), SUBSEGMENT_LABELS)
+        pred_with_cc_filled = mask_segmentation(pred_with_cc_filled, mask_data, float(np.prod(voxel_size)),
+                                                SUBSEGMENT_LABELS)
 
     logger.info(f"Writing segmentation with corpus callosum to: {options.output}")
     pred_with_cc_image = as_mgh_image(pred_with_cc_filled, pred_image.affine, pred_image.header)
