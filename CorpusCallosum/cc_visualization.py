@@ -1,4 +1,5 @@
 import argparse
+import json
 import sys
 from pathlib import Path
 from typing import Literal
@@ -8,12 +9,31 @@ import nibabel as nib
 import numpy as np
 from neuroreg import LTA
 
+from CorpusCallosum.data.constants import CC_TEMPLATE_METADATA_FILENAME
 from CorpusCallosum.data.fsaverage_cc_template import load_fsaverage_cc_template
 from CorpusCallosum.shape.contour import CCContour, contours_for_analysis_width
 from CorpusCallosum.shape.mesh import CCMesh
+from CorpusCallosum.utils.colormaps import PREDEFINED_COLORMAPS, get_colormap
 from FastSurferCNN.utils.logging import get_logger, setup_logging
 
 logger = get_logger(__name__)
+
+
+def colormap_name(value: str) -> str:
+    """Validate a command-line colormap name."""
+    try:
+        get_colormap(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+    return value
+
+
+def nonnegative_float(value: str) -> float:
+    """Parse a non-negative command-line float."""
+    parsed = float(value)
+    if not np.isfinite(parsed) or parsed < 0:
+        raise argparse.ArgumentTypeError("Threshold must be a finite, non-negative value.")
+    return parsed
 
 
 def make_parser() -> argparse.ArgumentParser:
@@ -51,7 +71,7 @@ def make_parser() -> argparse.ArgumentParser:
                         required=True,
                         help="Directory for output files. Writes: "
                              "cc_mesh.html - Interactive 3D mesh visualization (HTML file) "
-                             "midslice_2d.png - 2D midslice visualization of the corpus callosum "
+                             "cc_thickness_2d.png - 2D midslice visualization of the corpus callosum "
                              "cc_mesh.vtk - VTK mesh file format "
                              "cc_mesh.fssurf - FreeSurfer surface file "
                              "cc_mesh_overlay.curv - FreeSurfer curvature overlay file "
@@ -65,7 +85,7 @@ def make_parser() -> argparse.ArgumentParser:
         "--resolution",
         type=float,
         default=1.0,
-        help="Legacy spacing in mm used when template contour files do not store slice positions.",
+        help="Slice spacing in mm for templates without template_metadata.json (which stores the slice positions).",
         metavar="RESOLUTION"
     )
     parser.add_argument(
@@ -77,12 +97,16 @@ def make_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--colormap",
-        type=str,
-        default="red_to_yellow",
-        choices=["red_to_blue", "blue_to_red", "red_to_yellow", "yellow_to_red"],
+        type=colormap_name,
+        default=None,
         metavar="COLORMAP",
-        help="Colormap progression from lower to higher values: red_to_blue, blue_to_red, red_to_yellow or "
-             "yellow_to_red.",
+        help=(
+            "Colormap progression from lower to higher values. "
+            f"Predefined options: {', '.join(PREDEFINED_COLORMAPS)} (append _r to reverse). "
+            "Any registered Matplotlib colormap name is also accepted for PNG/Plotly HTML. "
+            "Default: red_to_yellow for templates, a mode-specific colormap for --values_file. "
+            "WhipperSnapPy snapshots always use native heat colors, matching the diverging preset."
+        ),
     )
     parser.add_argument(
         "--color_range",
@@ -91,14 +115,14 @@ def make_parser() -> argparse.ArgumentParser:
         default=None,
         metavar=("MIN", "MAX"),
         required=False,
-        help="Specify the range for the colorbar (2 values: min max). Defaults to automatic choice. \
-              (e.g. --color_range 0 10).",
+        help=("Specify colorbar limits (min max); defaults to automatic choice. "
+              "Native snapshots support symmetric limits (-M M) only."),
     )
     parser.add_argument(
         "--legend",
         type=str,
         default=None,
-        help="Override the colorbar label.",
+        help="Override the colorbar label and native snapshot caption.",
         metavar="LEGEND")
     parser.add_argument(
         "--mode",
@@ -135,6 +159,14 @@ def make_parser() -> argparse.ArgumentParser:
         help="Filename for the 2D PNG within --output_dir.",
     )
     parser.add_argument(
+        "--threshold",
+        type=nonnegative_float,
+        default=None,
+        metavar="VALUE",
+        help=("Show values with abs(value) <= VALUE in neutral gray. "
+              "Native snapshots also rescale colors above this absolute-value cutoff."),
+    )
+    parser.add_argument(
         "--twoD",
         action="store_true",
         help="Generate 2D visualization instead of 3D mesh.",
@@ -160,21 +192,72 @@ def options_parse() -> argparse.Namespace:
 
 def load_plot_values(values_file: str | Path) -> np.ndarray:
     """Load a one-column CSV with one header row."""
-    values = np.loadtxt(values_file, delimiter=",", skiprows=1, dtype=float)
-    values = np.atleast_1d(values)
-    if values.ndim != 1:
+    values = np.loadtxt(values_file, delimiter=",", skiprows=1, dtype=float, ndmin=2)
+    if values.shape[1] != 1:
         raise ValueError(f"Values file must contain exactly one column, found shape {values.shape}")
+    values = values[:, 0]
     if len(values) < 2:
         raise ValueError("Values file must contain at least two values")
     return values
+
+
+def _indexed_thickness_files(template_dir: Path) -> list[tuple[int, Path]]:
+    """Return valid thickness files sorted by their numeric slice suffix."""
+    indexed_files: list[tuple[int, Path]] = []
+    for thickness_file in template_dir.glob("thickness_values_*.txt"):
+        try:
+            idx = int(thickness_file.stem.split("_")[-1])
+        except ValueError:
+            continue
+        indexed_files.append((idx, thickness_file))
+    return sorted(indexed_files, key=lambda item: item[0])
+
+
+def _load_template_metadata(template_dir: Path) -> dict | None:
+    """Load optional metadata written by the FastSurfer CC pipeline."""
+    metadata_path = template_dir / CC_TEMPLATE_METADATA_FILENAME
+    if not metadata_path.exists():
+        return None
+    with metadata_path.open() as file:
+        metadata = json.load(file)
+    if metadata.get("schema_version") != 1:
+        raise ValueError(f"Unsupported CC template metadata schema in {metadata_path}")
+    return metadata
+
+
+def _template_midslice_position(template_dir: Path) -> tuple[int, bool]:
+    """Return the position of the selected contour and whether the template has all requested slices.
+
+    If the selected slice failed, the nearest successful slice is used, as in the FastSurfer CC pipeline.
+    """
+    indices = [idx for idx, _ in _indexed_thickness_files(template_dir)]
+    metadata = _load_template_metadata(template_dir)
+    if metadata is None:
+        return len(indices) // 2, True
+
+    requested = [int(idx) for idx in metadata["requested_slice_indices"]]
+    successful = [int(idx) for idx in metadata["successful_slice_indices"]]
+    selected = int(metadata["selected_slice_index"])
+    if successful != indices:
+        raise ValueError(
+            "CC template metadata does not match the available thickness files (use a new template directory for "
+            f"each run): metadata lists {successful}, files contain {indices}."
+        )
+    position = min(range(len(indices)), key=lambda i: (abs(indices[i] - selected), i))
+    if indices[position] != selected:
+        logger.warning(
+            f"The selected CC slice {selected} is missing from the template; using slice {indices[position]}."
+        )
+    return position, successful == requested
 
 
 def load_contours_from_template_dir(
         template_dir: Path, resolution: float, smoothing_window: int
 ) -> list[CCContour]:
     """Load all contours and thickness data from a template directory."""
-    thickness_files = sorted(template_dir.glob("thickness_values_*.txt"))
-    if not thickness_files:
+    indexed_thickness_files = _indexed_thickness_files(template_dir)
+
+    if not indexed_thickness_files:
         raise FileNotFoundError(
             f"No thickness files found in template directory {template_dir}. "
             "Expected files named thickness_values_<idx>.txt and "
@@ -183,29 +266,19 @@ def load_contours_from_template_dir(
 
     fsaverage_contour = None
     contours: list[CCContour] = []
-    # First pass: collect all indices to determine the range
-    indices = []
-    for thickness_file in thickness_files:
-        try:
-            idx = int(thickness_file.stem.split("_")[-1])
-            indices.append(idx)
-        except ValueError:
-            # skip files that do not follow the expected naming
-            continue
+    indices = [idx for idx, _ in indexed_thickness_files]
+    metadata = _load_template_metadata(template_dir)
+    stored_positions = {} if metadata is None else {
+        int(idx): float(position) for idx, position in metadata.get("slice_positions_mm", {}).items()
+    }
 
-    # Calculate z_positions centered around the middle slice
+    # Calculate lr_positions centered around the middle slice
     num_slices = len(indices)
     middle_idx = num_slices // 2
 
-    for thickness_file in thickness_files:
-        try:
-            idx = int(thickness_file.stem.split("_")[-1])
-        except ValueError:
-            # skip files that do not follow the expected naming
-            continue
-
-        # Calculate z_position: use the index offset from middle, scaled by resolution
-        z_position = (idx - indices[middle_idx]) * resolution
+    for idx, thickness_file in indexed_thickness_files:
+        # Calculate lr_position: use the index offset from middle, scaled by resolution
+        lr_position = stored_positions.get(idx, (idx - indices[middle_idx]) * resolution)
 
         contour_file = template_dir / f"contour_{idx}.txt"
 
@@ -219,11 +292,11 @@ def load_contours_from_template_dir(
                 # create measurement points (points = 2 x levelpaths) according to number of thickness values
                 fsaverage_contour.create_levelpaths(num_points=num_thickness_values // 2, inplace=True)
             current_contour = fsaverage_contour.copy()
-            current_contour.z_position = z_position
+            current_contour.lr_position = lr_position
             current_contour.load_thickness_values(thickness_file)
 
         else:
-            current_contour = CCContour.from_contour_file(contour_file, thickness_file, z_position=z_position)
+            current_contour = CCContour.from_contour_file(contour_file, thickness_file, lr_position=lr_position)
 
         if smoothing_window > 0:
             current_contour.smooth_contour(window_size=smoothing_window)
@@ -270,12 +343,19 @@ def _upright_reference_from_template(
     return None, None
 
 
+def _symmetric_color_range(values: np.ndarray) -> tuple[float, float] | None:
+    """Return (-M, M) for the largest finite absolute value M, or None without finite non-zero values."""
+    values = np.asarray(values, dtype=float)
+    magnitude = float(np.max(np.abs(values[np.isfinite(values)]), initial=0.0))
+    return (-magnitude, magnitude) if magnitude > 0 else None
+
+
 def main(
         template_dir: str | Path | None,
         output_dir: str | Path,
         resolution: float = 1.0,
         smoothing_window: int = 5,
-        colormap: str = "red_to_yellow",
+        colormap: str | None = None,
         color_range: tuple[float, float] | None = None,
         legend: str | None = None,
         twoD: bool = False,
@@ -286,10 +366,13 @@ def main(
         threshold_color: str = "gray",
         title: str | None = None,
         output_name: str | None = None,
+        threshold: float | None = None,
 ) -> Literal[0] | str:
     """Visualize corpus callosum templates in 2D or 3D."""
     if values_file is None and mode != "thickness":
         raise ValueError("--mode is only supported with --values_file")
+    if values_file is None and (log_scale or upper_threshold is not None):
+        raise ValueError("--log_scale and --upper_threshold require --values_file")
 
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -297,6 +380,8 @@ def main(
 
     if values_file is not None:
         plot_values = load_plot_values(values_file)
+        if colormap == "diverging" and color_range is None and not log_scale:
+            color_range = _symmetric_color_range(plot_values)
         contour = load_fsaverage_cc_template()
         if smoothing_window > 0:
             contour.smooth_contour(window_size=smoothing_window)
@@ -314,6 +399,8 @@ def main(
             upper_threshold=upper_threshold,
             threshold_color=threshold_color,
             colorbar_label=legend,
+            color_range=color_range,
+            threshold=threshold,
         )
         plt.close(figure)
         return 0
@@ -326,20 +413,42 @@ def main(
         template_dir, resolution=resolution, smoothing_window=smoothing_window,
     )
 
+    # the snapshot only gets a colormap the user selected, it always uses its native heat colors
+    snapshot_colormap = colormap
+    colormap = colormap or "red_to_yellow"
+    if colormap == "diverging" and color_range is None:
+        # like the native snapshot, the diverging colors are symmetric around zero
+        color_range = _symmetric_color_range(np.concatenate([c.get_thickness_profile() for c in contours]))
+
     # 2D visualization
-    mid_contour = contours[len(contours) // 2]
+    midslice_position, template_is_complete = _template_midslice_position(template_dir)
+    mid_contour = contours[midslice_position]
 
     logger.info(f"Writing output to {output_dir / 'cc_thickness_2d.png'}")
 
     raw_thickness_values = mid_contour.get_thickness_profile()
-    mid_contour.plot_contour_colorfill(
+    figure = mid_contour.plot_contour_colorfill(
         plot_values=raw_thickness_values,
         title=None,
         save_path=str(output_dir / "cc_thickness_2d.png"),
         colorbar=True,
-        mode=mode
+        mode="thickness",
+        colormap=colormap,
+        color_range=color_range,
+        legend=legend,
+        threshold=threshold,
     )
+    plt.close(figure)
     if twoD:
+        return 0
+    if not template_is_complete:
+        logger.warning("Skipping 3D outputs: the template is missing slices, so it does not cover the full slab.")
+        return 0
+    if len(contours) < 2:
+        logger.warning(
+            f"Skipping 3D outputs: the template directory contains only {len(contours)} slice, but at least 2 slices "
+            "are required for a surface (save the template with --slice_selection all).",
+        )
         return 0
 
     # 3D visualization
@@ -368,6 +477,7 @@ def main(
         color_range=color_range,
         thickness_overlay=True,
         legend=legend or "",
+        threshold=threshold,
     )
     surface_mesh.plot_mesh(**plot_kwargs)
     surface_mesh.plot_mesh(output_path=str(output_dir / "cc_mesh.html"), **plot_kwargs)
@@ -378,13 +488,11 @@ def main(
     freeview_mesh.write_fssurf(str(output_dir / "cc_mesh.fssurf"), image=header)
     logger.info(f"Writing freesurfer overlay file to {output_dir / 'cc_mesh_overlay.curv'}")
     surface_mesh.write_morph_data(str(output_dir / "cc_mesh_overlay.curv"))
-    try:
-        freeview_mesh.snap_cc_picture(str(output_dir / "cc_mesh_snap.png"), ref_header=header)
-        logger.info(f"Writing 3D snapshot image to {output_dir / 'cc_mesh_snap.png'}")
-    except Exception:
-        logger.warning("The cc_visualization script requires whippersnappy>=2.1 to makes screenshots, install with "
-                       "`pip install whippersnappy>=2.1` !")
-        raise
+    freeview_mesh.snap_cc_picture(
+        str(output_dir / "cc_mesh_snap.png"), ref_header=header,
+        colormap=snapshot_colormap, color_range=color_range, legend=legend, threshold=threshold,
+    )
+    logger.info(f"Writing 3D snapshot image to {output_dir / 'cc_mesh_snap.png'}")
     return 0
 
 
@@ -402,6 +510,7 @@ if __name__ == "__main__":
         colormap=options.colormap,
         color_range=options.color_range,
         legend=options.legend,
+        threshold=options.threshold,
         twoD=options.twoD,
         values_file=options.values_file,
         mode=options.mode,

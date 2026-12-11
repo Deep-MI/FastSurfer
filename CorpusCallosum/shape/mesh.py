@@ -24,6 +24,12 @@ from plotly.io import write_html as plotly_write_html
 
 import FastSurferCNN.utils.logging as logging
 from CorpusCallosum.shape.contour import CCContour
+from CorpusCallosum.utils.colormaps import (
+    as_plotly_colorscale,
+    get_colormap,
+    neutral_range_fraction,
+    resolve_color_range,
+)
 from FastSurferCNN.utils import AffineMatrix4x4, nibabelHeader, nibabelImage
 from FastSurferCNN.utils.common import update_docstring
 
@@ -36,6 +42,66 @@ except ImportError:
         pass
 
 logger = logging.get_logger(__name__)
+
+
+def _snapshot_color_options(
+    vertex_values: np.ndarray | None,
+    *,
+    colormap: str | None = None,
+    color_range: tuple[float, float] | None = None,
+    legend: str | None = None,
+    threshold: float | None = None,
+) -> dict:
+    """Translate CC controls into supported WhipperSnapPy native heat options."""
+    if threshold is not None and not np.isscalar(threshold):
+        raise ValueError("Snapshot threshold must be a finite, non-negative scalar.")
+    fthresh = 0.0 if threshold is None else float(threshold)
+    if not np.isfinite(fthresh) or fthresh < 0:
+        raise ValueError("Snapshot threshold must be a finite, non-negative scalar.")
+
+    options = dict(
+        overlay=vertex_values, fthresh=fthresh, fmax=None, colorbar=True,
+        caption="Corpus Callosum thickness (mm)" if legend is None else legend,
+    )
+    if colormap is not None:
+        get_colormap(colormap)
+        if colormap != "diverging":
+            logger.warning(
+                "WhipperSnapPy snapshots cannot use colormap '%s'; using native heat colors. "
+                "PNG and Plotly HTML still use the selected colormap.", colormap,
+            )
+    if color_range is not None:
+        data_min, data_max = resolve_color_range(np.asarray([]), color_range)
+        if data_min == -data_max:
+            options["fmax"] = data_max
+        else:
+            logger.warning(
+                "WhipperSnapPy snapshots require a symmetric color_range (-M, M); ignoring %s "
+                "for the snapshot and using automatic magnitude limits. PNG and Plotly HTML retain it.", color_range,
+            )
+
+    if vertex_values is not None:
+        values = np.ma.asarray(vertex_values, dtype=float).filled(np.nan)
+        if values.ndim != 1 or np.isinf(values).any():
+            raise ValueError("Snapshot overlay must be one-dimensional and cannot contain infinite values.")
+        finite_values = values[np.isfinite(values)]
+        if finite_values.size == 0:
+            raise ValueError("Snapshot overlay must contain at least one finite value.")
+        options["overlay"] = values
+        if not np.any(np.abs(finite_values) > fthresh):
+            # WhipperSnapPy rejects overlays with no sign left after thresholding.
+            # Render the explicitly all-neutral result as its plain gray mesh.
+            options.update(overlay=None, colorbar=False)
+            logger.info(
+                "All snapshot values are zero or at/below the threshold; rendering a gray mesh without a colorbar."
+            )
+        elif options["fmax"] is not None and options["fmax"] <= fthresh:
+            logger.warning(
+                "WhipperSnapPy snapshot saturation must exceed its threshold; ignoring color_range %s "
+                "for the snapshot and using automatic magnitude limits.", color_range,
+            )
+            options["fmax"] = None
+    return options
 
 
 def make_triangles_between_contours(contour1: np.ndarray, contour2: np.ndarray) -> np.ndarray:
@@ -83,6 +149,67 @@ def make_triangles_between_contours(contour1: np.ndarray, contour2: np.ndarray) 
         triangles.append([c2_curr, c2_next, c1_next])
 
     return np.array(triangles)
+
+
+def _upsample_contour(
+    points: np.ndarray,
+    values: np.ndarray | None,
+    num_points: int,
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """Insert points into a closed contour until it has `num_points` points.
+
+    Points are inserted one at a time at the midpoint of the currently longest edge
+    (including the closing edge). Values (e.g. thickness) are linearly interpolated,
+    so per-vertex values stay consistent with the inserted vertices.
+
+    Parameters
+    ----------
+    points : np.ndarray
+        Contour points of shape (N, 2).
+    values : np.ndarray, optional
+        Per-point values of shape (N,).
+    num_points : int
+        Target number of points (>= N).
+
+    Returns
+    -------
+    points : np.ndarray
+        Contour points of shape (num_points, 2).
+    values : np.ndarray, optional
+        Per-point values of shape (num_points,), None if `values` is None.
+    """
+    points = np.asarray(points, dtype=float)
+    values = None if values is None else np.asarray(values, dtype=float)
+    while len(points) < num_points:
+        edge_lengths = np.linalg.norm(np.roll(points, -1, axis=0) - points, axis=1)
+        i = int(np.argmax(edge_lengths))
+        j = (i + 1) % len(points)
+        points = np.insert(points, i + 1, (points[i] + points[j]) / 2, axis=0)
+        if values is not None:
+            values = np.insert(values, i + 1, (values[i] + values[j]) / 2)
+    return points, values
+
+
+def _signed_volume(vertices: np.ndarray, faces: np.ndarray) -> float:
+    """Signed volume enclosed by a closed triangle mesh (positive if normals point outward)."""
+    v0, v1, v2 = (vertices[faces[:, k]] for k in range(3))
+    return float(np.einsum("ij,ij->i", v0, np.cross(v1, v2)).sum() / 6)
+
+
+def _fan_cap(loop_idx: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """Triangulate a closed loop of vertex indices consistently with existing faces.
+
+    The fan is oriented such that its edges along the loop run opposite to the
+    corresponding directed edges in `faces`, i.e. the cap closes the open mesh with
+    consistent orientation. Fan triangles of non-convex loops overlap, but their signed
+    contributions still sum to the correct (signed) enclosed volume.
+    """
+    fan = np.stack([np.full(len(loop_idx) - 2, loop_idx[0]), loop_idx[1:-1], loop_idx[2:]], axis=1)
+    directed_edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    # if faces already contain the directed edge loop[0] -> loop[1], the cap must traverse the loop in reverse
+    if np.any(np.all(directed_edges == loop_idx[:2], axis=1)):
+        fan = fan[:, ::-1]
+    return fan
 
 
 Self = TypeVar('Self', bound='type[CCMesh]')
@@ -138,7 +265,7 @@ class CCMesh(lapy.TriaMesh):
         show_grid: bool = False,
         color_range: tuple[float, float] | None = None,
         legend: str = "",
-        threshold: tuple[float, float] | None = None,
+        threshold: float | tuple[float, float] | None = None,
     ):
         """Plot the mesh using Plotly for better performance and interactivity.
 
@@ -151,11 +278,9 @@ class CCMesh(lapy.TriaMesh):
             Path to save the plot. If None, displays the plot interactively.
         colormap : str, optional
             Which colormap to use, by default "red_to_yellow".
-            Options:
-            - "red_to_blue": Red -> Orange -> Grey -> Light Blue -> Blue
-            - "red_to_yellow": Red -> Yellow -> Light Blue -> Blue
-            - "yellow_to_red": Yellow -> Light Blue -> Blue -> Red
-            - "blue_to_red": Blue -> Light Blue -> Grey -> Orange -> Red
+            Accepts the predefined FastSurfer colormaps, including the
+            WhipperSnapPy/FreeSurfer-style ``"diverging"`` heat map, or any
+            registered Matplotlib colormap name.
         thickness_overlay : bool, optional
             Whether to overlay thickness values on the mesh, by default True.
         show_grid : bool, optional
@@ -164,8 +289,9 @@ class CCMesh(lapy.TriaMesh):
             Fixed range (min, max) for the colorbar, by default None.
         legend : str, optional
             Legend text for the colorbar, by default "".
-        threshold : tuple[float, float], optional
-            Values between these thresholds will be shown in grey, by default None.
+        threshold : float or tuple of float, optional
+            A scalar shows values between its negative and positive magnitude
+            in gray. A tuple explicitly defines the gray interval.
 
         Notes
         -----
@@ -181,81 +307,18 @@ class CCMesh(lapy.TriaMesh):
             logger.warning("Warning: No faces in mesh to plot")
             return
 
-        # Define available colormaps
-        colormaps = {
-            "red_to_blue": [
-                [0.0, "rgb(255,0,0)"],  # Bright red
-                [0.25, "rgb(255,165,0)"],  # Light orange
-                [0.5, "rgb(150,150,150)"],  # Dark grey for middle
-                [0.75, "rgb(173,216,230)"],  # Light blue
-                [1.0, "rgb(0,0,255)"],  # Bright blue
-            ],
-            "blue_to_red": [
-                [0.0, "rgb(0,0,255)"],  # Bright blue
-                [0.25, "rgb(173,216,230)"],  # Light blue
-                [0.5, "rgb(150,150,150)"],  # Dark grey for middle
-                [0.75, "rgb(255,165,0)"],  # Light orange
-                [1.0, "rgb(255,0,0)"],  # Bright red
-            ],
-            "red_to_yellow": [
-                [0.0, "rgb(255,0,0)"],  # Bright red
-                [0.33, "rgb(255,85,0)"],  # Red-orange
-                [0.66, "rgb(255,170,0)"],  # Orange
-                [1.0, "rgb(255,255,0)"],  # Yellow
-            ],
-            "yellow_to_red": [
-                [0.0, "rgb(255,255,0)"],  # Yellow
-                [0.33, "rgb(255,170,0)"],  # Orange
-                [0.66, "rgb(255,85,0)"],  # Red-orange
-                [1.0, "rgb(255,0,0)"],  # Bright red
-            ],
-        }
-
-        # Select the colormap
-        if colormap not in colormaps:
-            logger.warning(f"Warning: Unknown colormap '{colormap}'. Using 'red_to_blue' instead.")
-            colormap = "red_to_blue"
-
-        selected_colormap = colormaps[colormap]
-
-        # If threshold is provided, modify the colormap to include grey region
-        if threshold is not None and thickness_overlay and hasattr(self, "mesh_vertex_colors"):
-            data_min = np.min(self.mesh_vertex_colors) if color_range is None else color_range[0]
-            data_max = np.max(self.mesh_vertex_colors) if color_range is None else color_range[1]
-            data_range = data_max - data_min
-
-            # Calculate normalized threshold positions
-            thresh_low = (threshold[0] - data_min) / data_range
-            thresh_high = (threshold[1] - data_min) / data_range
-
-            # Ensure thresholds are within [0,1]
-            thresh_low = max(0, min(1, thresh_low))
-            thresh_high = max(0, min(1, thresh_high))
-
-            # Create new colormap with grey threshold region
-            grey_color = "rgb(150,150,150)"  # Medium grey
-            new_colormap = []
-
-            # Add colors before threshold with adjusted positions
-            if thresh_low > 0:
-                for pos, color in selected_colormap:
-                    if pos < 1:  # Only use positions less than 1
-                        new_pos = pos * thresh_low
-                        new_colormap.append([new_pos, color])
-
-            # Add threshold boundaries with grey
-            new_colormap.extend([[thresh_low, grey_color], [thresh_high, grey_color]])
-
-            # Add colors after threshold with adjusted positions
-            if thresh_high < 1:
-                remaining_range = 1 - thresh_high
-                for pos, color in selected_colormap:
-                    if pos > 0:  # Only use positions greater than 0
-                        new_pos = thresh_high + pos * remaining_range
-                        if new_pos <= 1:  # Ensure we don't exceed 1
-                            new_colormap.append([new_pos, color])
-
-            selected_colormap = new_colormap
+        selected_cmap = get_colormap(colormap)
+        data_min: float | None = None
+        data_max: float | None = None
+        if thickness_overlay and self.mesh_vertex_colors is not None:
+            data_min, data_max = resolve_color_range(np.asarray(self.mesh_vertex_colors), color_range)
+        if threshold is not None and thickness_overlay and self.mesh_vertex_colors is not None:
+            assert data_min is not None and data_max is not None
+            neutral_range = (-threshold, threshold) if np.isscalar(threshold) else threshold
+            neutral_fraction = neutral_range_fraction((data_min, data_max), neutral_range)
+        else:
+            neutral_fraction = None
+        selected_colormap = as_plotly_colorscale(selected_cmap, neutral_range=neutral_fraction)
 
         # Calculate data ranges and center
         xyz_min = self.v.min(axis=0)
@@ -279,7 +342,7 @@ class CCMesh(lapy.TriaMesh):
             "lighting": dict(ambient=0.9, diffuse=0.1, roughness=0.3),
         }
 
-        if thickness_overlay and hasattr(self, "mesh_vertex_colors"):
+        if thickness_overlay and self.mesh_vertex_colors is not None:
             mesh_args.update(
                 {
                     "intensity": self.mesh_vertex_colors,  # Add intensity values for colorbar
@@ -301,13 +364,8 @@ class CCMesh(lapy.TriaMesh):
             )
 
             # Set the colorbar range
-            if color_range is not None:
-                mesh_args["cmin"] = color_range[0]
-                mesh_args["cmax"] = color_range[1]
-            else:
-                # Use data range if no explicit range is provided
-                mesh_args["cmin"] = np.min(self.mesh_vertex_colors)
-                mesh_args["cmax"] = np.max(self.mesh_vertex_colors)
+            mesh_args["cmin"] = data_min
+            mesh_args["cmax"] = data_max
         else:
             mesh_args["color"] = "lightsteelblue"
 
@@ -407,6 +465,11 @@ class CCMesh(lapy.TriaMesh):
         self,
         output_path: Path | str,
         ref_header: Path | str | nibabelHeader | None = None,
+        *,
+        colormap: str | None = None,
+        color_range: tuple[float, float] | None = None,
+        legend: str | None = None,
+        threshold: float | None = None,
     ) -> None:
         """Snap a picture of the corpus callosum mesh.
 
@@ -416,13 +479,26 @@ class CCMesh(lapy.TriaMesh):
             Path where to save the snapshot image.
         ref_header : Path, str, nibabelHeader, optional
             Path to reference image header to use for tkr creation. If None, ignores the file for saving.
+        colormap : str, optional
+            ``diverging`` uses the matching native heat palette. Other valid
+            colormap names produce a warning and retain native snapshot colors.
+        color_range : tuple of float, optional
+            A symmetric range ``(-M, M)`` sets native saturation to ``M``.
+            Unsupported ranges produce a warning and use automatic native limits.
+        legend : str, optional
+            Snapshot caption. Defaults to "Corpus Callosum thickness (mm)".
+            An empty string hides the caption.
+        threshold : float, optional
+            Non-negative native absolute-value threshold; defaults to zero.
+            Unlike PNG/HTML neutrality, native thresholding also rescales colors
+            above the cutoff and uses the native background gray below it.
 
         Raises
         ------
         ImportError
             If whippersnappy is not installed or if the version is too old.
         ValueError
-            If the mesh has no faces and cannot create a snapshot.
+            If the mesh has no faces, or the overlay or numeric settings are invalid.
         """
         from packaging.version import parse
         try:
@@ -446,6 +522,11 @@ class CCMesh(lapy.TriaMesh):
         if len(self.t) == 0:
             raise ValueError("Cannot create snapshot - no faces in mesh")
 
+        if self.mesh_vertex_colors is not None and np.shape(self.mesh_vertex_colors) != (len(self.v),):
+            raise ValueError("Snapshot overlay must contain exactly one value per mesh vertex.")
+        color_options = _snapshot_color_options(
+            self.mesh_vertex_colors, colormap=colormap, color_range=color_range, legend=legend, threshold=threshold,
+        )
         self.__make_parent_folder(output_path)
 
         if ref_header is None:
@@ -462,7 +543,7 @@ class CCMesh(lapy.TriaMesh):
 
         whippersnappy.snap1(
             mesh=(v, self.t),
-            overlay=self.mesh_vertex_colors,
+            **color_options,
             view=self.__create_cc_viewmat(),
             width=3 * 500,
             height=3 * 300,
@@ -472,8 +553,6 @@ class CCMesh(lapy.TriaMesh):
             colorbar_y=0.88,
             colorbar_x=0.19,
             scale=2.1,
-            fthresh=0,
-            caption="Corpus Callosum thickness (mm)",
             caption_y=0.85,
             caption_x=0.17,
             caption_scale=0.5,
@@ -581,6 +660,7 @@ class CCMesh(lapy.TriaMesh):
     def from_contours(
             cls: type[Self],
             contours: list[CCContour],
+            *,
             smooth: int = 0,
     ) -> Self:
         """Create a surface mesh by triangulating between consecutive contours.
@@ -600,24 +680,24 @@ class CCMesh(lapy.TriaMesh):
         Raises
         ------
         ValueError
-            If two contours have the same z_position, or if contours have different numbers of points.
+            If contours have duplicate slice positions.
 
         Notes
         -----
-        The function:
-        1. Places each contour's points at its z_position.
-        2. Creates triangles between adjacent contours.
-        3. Optionally applies smoothing.
+        Each contour's lr_position determines its left-right coordinate. The mesh
+        connects consecutive contours, leaves both slab ends open, and optionally
+        smooths the surface while preserving those coordinates. Contours with fewer
+        points are upsampled to the largest contour before triangulation.
         """
-        # Check that no two contours share the same z_position
-        z_coordinates = np.array([contour.z_position for contour in contours])
-        same_z_position = np.isclose(z_coordinates[:, None], z_coordinates[None, :])
+        # Check that all contours have distinct slice positions.
+        lr_coordinates = np.array([contour.lr_position for contour in contours])
+        same_lr_position = np.isclose(lr_coordinates[:, None], lr_coordinates[None, :])
         # filter for diagonal and duplicates
-        unique_same_z_position = np.logical_and(same_z_position, np.tri(z_coordinates.shape[0], k=-1, dtype=bool).T)
-        if np.any(unique_same_z_position):
+        unique_same_lr_position = np.logical_and(same_lr_position, np.tri(lr_coordinates.shape[0], k=-1, dtype=bool).T)
+        if np.any(unique_same_lr_position):
             raise ValueError(
-                f"All contours must have different z_positions, but {np.array(np.where(unique_same_z_position)).T} "
-                f"have similar z_positions."
+                f"All contours must have different lr_positions, but {np.array(np.where(unique_same_lr_position)).T} "
+                f"have similar lr_positions."
             )
 
         # vertices list with z-coordinates and collect thickness values
@@ -625,23 +705,44 @@ class CCMesh(lapy.TriaMesh):
         faces = []
         vertex_values_list = []
         current_index = 0
-        previous_contour: CCContour | None = None
+        previous_points: np.ndarray | None = None
 
+        # Triangulation between contours requires the same number of points on every contour. Contours can have
+        # fewer points, if level paths failed in cc_thickness (2 points are inserted per level path), so upsample.
+        num_points = max(len(contour.points) for contour in contours)
         for contour in contours:
-            vertices.append(np.hstack([np.full((len(contour.points), 1), contour.z_position), contour.points]))
-            if contour.thickness_values is not None:
-                vertex_values_list.append(contour.thickness_values)
+            points, values = contour.points, contour.thickness_values
+            if len(points) != num_points:
+                logger.warning(
+                    f"Contour at lr={contour.lr_position:.2f} has {len(points)} instead of {num_points} points "
+                    f"(missing level paths?), inserting points for meshing."
+                )
+                points, values = _upsample_contour(points, values, num_points)
+
+            vertices.append(np.hstack([np.full((len(points), 1), contour.lr_position), points]))
+            if values is not None:
+                vertex_values_list.append(values)
 
             # Check if there's a next valid contour to connect to
-            if previous_contour is not None:
-                if len(previous_contour.points) != len(contour.points):
-                    raise ValueError("The number of points of multiple contours must be the same!")
-                faces_between = make_triangles_between_contours(previous_contour.points, contour.points)
+            if previous_points is not None:
+                faces_between = make_triangles_between_contours(previous_points, points)
                 faces.append(faces_between + current_index)
 
-                current_index += len(previous_contour.points)
+                current_index += len(previous_points)
 
-            previous_contour = contour
+            previous_points = points
+
+        if len(contours) > 1:
+            # Orient faces such that normals point outward. The winding produced by make_triangles_between_contours
+            # depends on the contour direction (cw/ccw) and on the order of the lr_positions, so close the tube with
+            # temporary caps and flip all faces, if the signed volume is negative.
+            _vertices, _faces = np.vstack(vertices), np.vstack(faces)
+            caps = [
+                _fan_cap(np.arange(start, start + num_points), _faces)
+                for start in (0, (len(contours) - 1) * num_points)
+            ]
+            if _signed_volume(_vertices, np.vstack([_faces] + caps)) < 0:
+                faces = [f[:, ::-1] for f in faces]
 
         vertex_values = None
         if len(vertex_values_list) == len(contours):

@@ -15,7 +15,7 @@
 """
 This module provides the ``CCContour`` class for reading, writing, and
 manipulating 2D corpus callosum contours together with per-vertex thickness
-values. Typical template outputs (from ``fastsurfer_cc.py --save_template``)
+values. Typical template outputs (from ``fastsurfer_cc.py --save_template_dir``)
 emit one set per slice:
 
 - ``contour_<idx>.txt``: CSV with header ``New contour, anterior_endpoint_idx=<a>, posterior_endpoint_idx=<p>`` followed
@@ -34,18 +34,36 @@ import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 import scipy.interpolate
-from scipy.ndimage import gaussian_filter1d
 
 import FastSurferCNN.utils.logging as logging
 from CorpusCallosum.data.constants import CC_ANALYSIS_WIDTH_MM
 from CorpusCallosum.shape.endpoint_heuristic import find_cc_endpoints, smooth_contour
 from CorpusCallosum.shape.thickness import cc_thickness
+from CorpusCallosum.utils.colormaps import get_colormap, resolve_color_range, with_neutral_range
 from CorpusCallosum.utils.types import Points2dType
 from FastSurferCNN.utils import AffineMatrix4x4, Mask2d, Vector2d
 
 logger = logging.get_logger(__name__)
 
 Self = TypeVar("Self", bound="CCContour")
+
+
+def _interpolate_and_smooth_values(
+    points_x: np.ndarray,
+    points_y: np.ndarray,
+    values: np.ndarray,
+    x_grid: np.ndarray,
+    y_grid: np.ndarray,
+) -> np.ndarray:
+    """Interpolate values without introducing artificial zero-valued edges."""
+    linear_values = scipy.interpolate.griddata(
+        (points_x, points_y), values, (x_grid, y_grid), method="linear", fill_value=np.nan,
+    )
+    nearest_values = scipy.interpolate.griddata(
+        (points_x, points_y), values, (x_grid, y_grid), method="nearest",
+    )
+    grid_values = np.where(np.isnan(linear_values), nearest_values, linear_values)
+    return scipy.ndimage.gaussian_filter(grid_values, sigma=5, radius=5)
 
 
 # FIXME: Maybe CCContur should inherit from Polygon at a later date?
@@ -61,7 +79,11 @@ class CCContour:
     thickness_values : np.ndarray
         Array of shape (N,) for thickness measurements for each contour point.
     endpoint_idxs : tuple[int, int]
-        Tuple containing start and end indices for the contour.
+        Tuple containing the indices of the anterior and posterior endpoints in the contour.
+    lr_position : float
+        The left-right position of the contour's slice relative to the midslice in mm.
+    original_thickness_vertices : np.ndarray
+        Indices of the contour points that carry measured (not interpolated) thickness values.
 
     Examples
     --------
@@ -69,7 +91,7 @@ class CCContour:
     >>>
     >>> contour = CCContour(contour_points, thickness_values,
     >>>                     endpoint_idxs=(anterior_idx, posterior_idx),
-    >>>                     z_position=0.0)
+    >>>                     lr_position=0.0)
     >>> contour.fill_thickness_values()   # interpolate missing values
     >>> contour.smooth_contour(window_size=5)
     >>> contour.save_contour("contour_0.txt")
@@ -81,7 +103,7 @@ class CCContour:
         points: Points2dType,
         thickness_values: np.ndarray[tuple[int], np.dtype[np.float64]] | None,
         endpoint_idxs: tuple[int, int] | None = None,
-        z_position: float = 0.0
+        lr_position: float = 0.0
     ):
         """Initialize a CCContour object.
 
@@ -93,8 +115,8 @@ class CCContour:
             Array of thickness measurements for each contour point.
         endpoint_idxs : tuple[int, int], optional
             Tuple containing start and end indices for the contour.
-        z_position : float, default=0.0
-            The distance of the slice from midslice.
+        lr_position : float, default=0.0
+            The left-right position of the contour's slice relative to the midslice in mm.
         """
         self.points = points
         if self.points.ndim != 2 or self.points.shape[1] != 2:
@@ -110,7 +132,7 @@ class CCContour:
             self.original_thickness_vertices = np.where(~np.isnan(thickness_values))[0]
         else:
             self.original_thickness_vertices = None
-        self.z_position = z_position
+        self.lr_position = lr_position
 
         if endpoint_idxs is None:
             self.endpoint_idxs = (0, len(points) // 2)
@@ -146,7 +168,7 @@ class CCContour:
 
         Notes
         -----
-        Uses smooth_contour from cc_endpoint_heuristic module.
+        Uses smooth_contour from the endpoint_heuristic module.
         """
         self.points = np.array(smooth_contour(*self.points.T, window_size=window_size)).T
 
@@ -157,7 +179,7 @@ class CCContour:
             self.points.copy(),
             self.thickness_values.copy() if self.thickness_values is not None else None,
             self.endpoint_idxs,
-            self.z_position
+            self.lr_position
         )
     
     def get_contour_edge_lengths(self) -> np.ndarray:
@@ -181,7 +203,7 @@ class CCContour:
             self,
             num_points: int,
             inplace: bool = False
-    ) -> tuple[list[np.ndarray], float, float, np.ndarray, np.ndarray, tuple[int, int], float]:
+    ) -> tuple[list[np.ndarray], float, float, np.ndarray, np.ndarray, tuple[int, int]]:
         """Calculate thickness and level paths for the CC contour using Laplace equation.
 
         Parameters
@@ -205,15 +227,13 @@ class CCContour:
             Contour points with thickness information, shape (N, 3).
         endpoint_idxs : tuple[int, int]
             Indices of the anterior and posterior endpoints on the updated contour.
-        curvature : float
-            Mean curvature of the midline.
         """
 
          # FIXME: cache all these values in CCContour, and invalidate the cache, when either points or endpoint_idxs get
          #        changed; alternatively, make points and endpoint_idxs read_only (by creating getter-only properties)
          #        and have all functions that change points or endpoints return a new CCContour object instead.
 
-        midline_len, thickness, curvature, midline_equi, levelpaths, contour_with_thickness, endpoint_idxs = \
+        midline_len, thickness, midline_equi, levelpaths, contour_with_thickness, endpoint_idxs = \
             cc_thickness(
                 self.points,
                 self.endpoint_idxs,
@@ -226,44 +246,8 @@ class CCContour:
             self.original_thickness_vertices = np.where(~np.isnan(self.thickness_values))[0]
             self.endpoint_idxs = endpoint_idxs
 
-        return levelpaths, thickness, midline_len, midline_equi, contour_with_thickness, endpoint_idxs, curvature
+        return levelpaths, thickness, midline_len, midline_equi, contour_with_thickness, endpoint_idxs
     
-    def set_thickness_values(self, thickness_values: np.ndarray, use_measurement_points: bool = False) -> None:
-        """Set the thickness values for the contour.
-        This is useful to update the thickness values for specific plots.
-        
-        Parameters
-        ----------
-        thickness_values : np.ndarray
-            Array of thickness values for the contour.
-        use_measurement_points : bool, default=False
-            Whether to use the measurement points to set the thickness values.
-        """
-        if use_measurement_points:
-            if self.original_thickness_vertices is None:
-                if len(thickness_values) != len(self.points):
-                    raise ValueError(
-                        f"Thickness values not initialized and number of points in the contour {len(self.points)} does "
-                        f"not match number of thickness values {len(thickness_values)}.",
-                    )
-                self.original_thickness_vertices = np.where(~np.isnan(thickness_values))[0]
-                self.thickness_values = thickness_values
-            elif len(thickness_values) == len(self.original_thickness_vertices):
-                self.thickness_values = np.full(len(self.points), np.nan)
-                self.thickness_values[self.original_thickness_vertices] = thickness_values
-            else:
-                raise ValueError(
-                    "Number of thickness values does not match number of measurement points "
-                    f"{len(self.original_thickness_vertices)}.",
-                )
-        else:
-            if len(thickness_values) != len(self.points):
-                raise ValueError(
-                    f"The number of thickness values does not match number of points in the contour "
-                    f"{len(self.points)}.",
-                )
-            self.thickness_values = thickness_values
-
     def get_thickness_profile(self) -> np.ndarray:
         """Return one thickness value per level path, ordered anterior to posterior.
 
@@ -372,72 +356,6 @@ class CCContour:
 
         self.thickness_values = thickness
 
-    def smooth_thickness_values(self, iterations: int = 1) -> None:
-        """Smooth the thickness values using a Gaussian filter.
-
-        Parameters
-        ----------
-        iterations : int, optional
-            Number of smoothing iterations, by default 1.
-
-        Notes
-        -----
-        Applies Gaussian smoothing with sigma=5 to thickness values
-        along the contour.
-        """
-        if self.thickness_values is not None:
-            # Handle NaN values by interpolating if necessary or just smoothing the non-NaN parts
-            # Here we assume they might have been filled already by fill_thickness_values
-            for _ in range(iterations):
-                self.thickness_values = gaussian_filter1d(self.thickness_values, sigma=5, mode="wrap")
-    
-    def plot_contour(self, output_path: str | None = None) -> None:
-        """Plot a single contour with thickness values.
-
-        Parameters
-        ----------
-        output_path : str
-            Path where to save the plot.
-
-        Notes
-        -----
-        Creates a 2D visualization with:
-        - Points colored by thickness values.
-        - Gray points for missing thickness values.
-        - Connected contour line.
-        - Grid, labels, and legend.
-        """
-        if output_path is not None:
-            self.__make_parent_folder(output_path)
-
-        plt.figure(figsize=(10, 10))
-
-        # Plot points with colors based on thickness
-        gray_points = np.isnan(self.thickness_values)
-        if np.any(gray_points):
-            plt.scatter(self.points[gray_points, 0], self.points[gray_points, 1], color="gray", s=1)
-
-        if not np.all(gray_points):
-            not_gray = np.logical_not(gray_points)
-            # Map thickness to color from red to yellow
-            norm_thickness = self.thickness_values[not_gray] / np.nanmax(self.thickness_values[not_gray])
-            color_values = plt.cm.YlOrRd(norm_thickness)
-            plt.scatter(self.points[not_gray, 0], self.points[not_gray, 1], c=color_values, s=1)
-
-        # Connect points with lines
-        plt.plot(self.points[:, 0], self.points[:, 1], "-", color="black", alpha=0.3, label="Contour")
-        plt.axis("equal")
-        plt.xlabel("X")
-        plt.ylabel("Y")
-        plt.title("CC contour")
-        plt.legend()
-        plt.grid(True)
-        plt.tight_layout()
-        if output_path is not None:
-            plt.savefig(output_path, dpi=300)
-        else:
-            plt.show()
-
     def plot_contour_colorfill(
         self,
         plot_values: np.ndarray,
@@ -450,6 +368,9 @@ class CCContour:
         upper_threshold: float | None = None,
         threshold_color: str = "gray",
         colorbar_label: str | None = None,
+        color_range: tuple[float, float] | None = None,
+        legend: str | None = None,
+        threshold: float | None = None,
     ) -> matplotlib.figure.Figure:
         """Plot a contour with levelset visualization.
 
@@ -468,8 +389,8 @@ class CCContour:
             Whether to show the colorbar.
         mode : {"p-value", "icc", "thickness"}, default="p-value"
             Mode of the plot.
-        colormap : {"red_to_blue", "blue_to_red", "red_to_yellow", "yellow_to_red"}, optional
-            Color progression from lower to higher values. If omitted, use the
+        colormap : str, optional
+            Predefined or registered Matplotlib colormap. If omitted, use the
             mode-specific legacy colormap.
         log_scale : bool, default=False
             Use logarithmic color normalization. All finite plot values and the
@@ -480,6 +401,12 @@ class CCContour:
             Matplotlib color used for values above ``upper_threshold``.
         colorbar_label : str, optional
             Override the mode-specific colorbar label.
+        color_range : tuple of float, optional
+            Fixed minimum and maximum for the color scale in any mode.
+        legend : str, optional
+            Alternative colorbar label in thickness mode; colorbar_label takes precedence.
+        threshold : float, optional
+            Show values with an absolute magnitude below this value in neutral gray.
         
         Returns
         -------
@@ -489,6 +416,10 @@ class CCContour:
         plot_values = np.asarray(plot_values, dtype=float)
         if plot_values.ndim != 1:
             raise ValueError(f"plot_values must be one-dimensional, found shape {plot_values.shape}")
+        if len(plot_values) < 2:
+            raise ValueError("plot_values must contain at least two values")
+        if np.isinf(plot_values).any():
+            raise ValueError("plot_values must not contain infinite values")
 
         if mode not in ("p-value", "icc", "thickness"):
             raise ValueError(f"Invalid mode '{mode}'")
@@ -504,7 +435,7 @@ class CCContour:
         # order, matching thickness_profile in the JSON output and --values_file.
         levelpaths, *_ = self.create_levelpaths(num_points=len(plot_values), inplace=False)
         if len(levelpaths) != len(plot_values):
-            raise RuntimeError(
+            raise ValueError(
                 f"Requested {len(plot_values)} level paths, but thickness estimation returned {len(levelpaths)}"
             )
 
@@ -575,31 +506,23 @@ class CCContour:
         all_level_points_y = np.array(all_level_points_y)
         all_level_values = np.array(all_level_values)
 
-        # Use griddata to perform smooth interpolation - using 'linear' instead of 'cubic'
-        # and properly formatting the input points
-        grid_values = scipy.interpolate.griddata(
-            (all_level_points_x, all_level_points_y), all_level_values, (x_grid, y_grid), method="linear", fill_value=0,
+        # Linear interpolation does not cover the tips beyond the outermost
+        # level paths. Fill those locations from the nearest level path before
+        # smoothing; filling with zero would create false neutral-colored areas
+        # when a diverging colormap is used.
+        grid_values = _interpolate_and_smooth_values(
+            all_level_points_x,
+            all_level_points_y,
+            all_level_values,
+            x_grid,
+            y_grid,
         )
-
-        # smooth the grid_values
-        grid_values = scipy.ndimage.gaussian_filter(grid_values, sigma=5, radius=5)
 
         # Apply the mask to only show values inside the contour
         masked_values = np.where(mask, grid_values, np.nan)
 
-        named_colormaps = {
-            "red_to_blue": plt.cm.coolwarm_r,
-            "blue_to_red": plt.cm.coolwarm,
-            "red_to_yellow": plt.cm.YlOrRd_r,
-            "yellow_to_red": plt.cm.YlOrRd,
-        }
         if colormap is not None:
-            try:
-                cmap = named_colormaps[colormap]
-            except KeyError as err:
-                raise ValueError(
-                    f"Invalid colormap '{colormap}', expected one of {tuple(named_colormaps)}"
-                ) from err
+            cmap = get_colormap(colormap)
         elif mode == "p-value":
             # Sample colormaps
             colors1 = plt.cm.binary([0.4] * 128)
@@ -617,19 +540,37 @@ class CCContour:
             # Create a new colormap
             cmap = matplotlib.colors.LinearSegmentedColormap.from_list("my_colormap", colors)
 
-        if upper_threshold is not None:
-            cmap = cmap.with_extremes(over=threshold_color)
-
-        default_vmin = 0 if mode != "thickness" else np.nanmin(plot_values)
-        default_vmax = 0.10 if mode == "p-value" else (1 if mode == "icc" else np.nanmax(plot_values))
+        if mode == "thickness" or color_range is not None:
+            default_vmin, default_vmax = resolve_color_range(plot_values, color_range)
+        else:
+            default_vmin, default_vmax = 0.0, 0.10 if mode == "p-value" else 1.0
         plot_vmax = upper_threshold if upper_threshold is not None else default_vmax
+        if not np.isfinite(plot_vmax):
+            raise ValueError("The upper threshold must be finite")
         if log_scale:
-            plot_vmin = float(np.nanmin(finite_values))
+            plot_vmin = float(np.min(finite_values)) if color_range is None else default_vmin
+            if plot_vmin <= 0:
+                raise ValueError("A log color range must be positive")
             if plot_vmin >= plot_vmax:
                 raise ValueError(f"Log color range must increase, got {plot_vmin} to {plot_vmax}")
             norm = matplotlib.colors.LogNorm(vmin=plot_vmin, vmax=plot_vmax)
         else:
+            if default_vmin >= plot_vmax:
+                raise ValueError("The upper threshold must exceed the color range minimum")
             norm = matplotlib.colors.Normalize(vmin=default_vmin, vmax=plot_vmax)
+        if threshold is not None:
+            if not np.isfinite(threshold) or threshold < 0:
+                raise ValueError("Threshold must be a finite, non-negative value")
+            if log_scale:
+                if threshold > norm.vmin:
+                    # LogNorm cannot normalize zero or negative thresholds.
+                    # Its domain is positive, so only the upper boundary matters.
+                    cmap = with_neutral_range(cmap, (0.0, 1.0), (0.0, float(norm(threshold))))
+            else:
+                cmap = with_neutral_range(cmap, (norm.vmin, norm.vmax), (-threshold, threshold))
+        if upper_threshold is not None:
+            # Apply the over color to the underlying map, not the neutral interval.
+            cmap = cmap.with_extremes(over=threshold_color)
 
         # Plot CC contour with levelsets
         fig = plt.figure(figsize=(10, 3))
@@ -660,22 +601,19 @@ class CCContour:
                     cbar.set_ticks(pvalue_ticks)
                     cbar.set_ticklabels([f"{tick:g}" for tick in pvalue_ticks])
                     cbar.ax.yaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
-                elif colormap is None:
+                elif colormap is None and color_range is None and upper_threshold is None:
                     cbar.ax.set_ylim(0.001, 0.054)
                     cbar.ax.set_yticks([0.0, 0.01, 0.02, 0.03, 0.04, 0.05])
                 else:
                     cbar.ax.set_ylim(default_vmin, plot_vmax)
                 cbar.set_label(colorbar_label or ("p-value (log scale)" if log_scale else "p-value"))
             elif mode == "icc":
-                cbar.ax.set_ylim(0, 1)
-                cbar.ax.set_yticks([0, 0.25, 0.5, 0.75, 1])
+                if not log_scale and color_range is None and upper_threshold is None:
+                    cbar.ax.set_yticks([0, 0.25, 0.5, 0.75, 1])
                 cbar.set_label(colorbar_label or "Intraclass correlation coefficient")
             elif mode == "thickness":
-                # Set limits based on actual thickness values
-                thickness_min = np.nanmin(plot_values)
-                thickness_max = np.nanmax(plot_values)
-                cbar.ax.set_ylim(thickness_min, thickness_max)
-                cbar.set_label(colorbar_label or "Thickness (mm)")
+                cbar.ax.set_ylim(norm.vmin, norm.vmax)
+                cbar.set_label(colorbar_label or legend or "Thickness (mm)")
 
         # Plot the outside contour on top for clear boundary
         plt.plot(outside_contour[0], outside_contour[1], "k-", linewidth=2, label="CC Contour", transform=transform)
@@ -739,7 +677,7 @@ class CCContour:
             cls: type[Self],
             input_path: str | Path,
             thickness_values_path: str | Path,
-            z_position: float = 0.0,
+            lr_position: float = 0.0,
     ) -> Self:
         """Load contour from a CSV file.
 
@@ -749,7 +687,7 @@ class CCContour:
             Path to the CSV file containing the contours.
         thickness_values_path : str, Path
             Path to the CSV file containing the thickness_values.
-        z_position : float, default=0.0
+        lr_position : float, default=0.0
             The distance to the midslice (in fsaverage space).
 
         Raises
@@ -790,7 +728,7 @@ class CCContour:
             thickness_values = cls._load_thickness_values(contour, None, thickness_values_path)
         else:
             thickness_values = None
-        return CCContour(contour, thickness_values, endpoint_idxs, z_position=z_position)
+        return CCContour(contour, thickness_values, endpoint_idxs, lr_position=lr_position)
 
     def save_thickness_values(self, output_path: Path | str) -> None:
         """Save thickness values to a CSV file.
@@ -901,7 +839,7 @@ class CCContour:
         slice_vox2ras : AffineMatrix4x4
             Transformation matrix from slice-voxel space to RAS-coordinates.
         contour_smoothing : int, default=5
-            Window size for contour smoothing.
+            Number of Laplace smoothing iterations of the contour polygon (lapy Polygon.smooth_laplace).
 
         Returns
         -------
@@ -928,7 +866,10 @@ class CCContour:
         ac_ras, pc_ras = apply_affine(slice_vox2ras, ac_pc_3d)
         endpoint_idx = find_cc_endpoints(contour_ras[:, 1:].T, ac_ras[1:], pc_ras[1:])
 
-        return cls(contour_ras[:, 1:], None, endpoint_idx, z_position=slice_vox2ras[0, 3])
+        # the R position of the slice at the AC-PC midpoint, where the midplane is centered (an oblique slab, e.g. with
+        # --midplane_method center, has a different R at the in-slice origin)
+        lr_position = float((ac_ras[0] + pc_ras[0]) / 2)
+        return cls(contour_ras[:, 1:], None, endpoint_idx, lr_position=lr_position)
 
 
 def calculate_volume(contours: list[CCContour], width: float = CC_ANALYSIS_WIDTH_MM) -> float:
@@ -937,10 +878,12 @@ def calculate_volume(contours: list[CCContour], width: float = CC_ANALYSIS_WIDTH
     This method calculates the volume of a slab of the CC centered on the midplane.
     It multiplies the area of each cross-sectional slice by the width it
     represents within the slab. It assumes equally spaced contours centered
-    around the midplane (z=0).
+    around the midplane (lr_position=0).
 
     Parameters
     ----------
+    contours : list[CCContour]
+        Contours of equally spaced slices, ordered by their left-right position (lr_position).
     width : float, default=CC_ANALYSIS_WIDTH_MM
         The width of the slab centered on the midplane to calculate the volume for (in mm).
 
@@ -952,11 +895,11 @@ def calculate_volume(contours: list[CCContour], width: float = CC_ANALYSIS_WIDTH
     if len(contours) < 2:
         return 0.0
 
-    # Group vertices by their LR coordinate (column 0 as created by from_contours)
-    z_coords = [contour.z_position for contour in contours]
+    # left-right positions of the contours (in mm relative to the midplane)
+    lr_coords = [contour.lr_position for contour in contours]
     areas = [contour.area for contour in contours]
 
-    contour_widths = np.diff(z_coords)
+    contour_widths = np.diff(lr_coords)
 
     # check that all widths are the same
     if not np.allclose(contour_widths, contour_widths[0]):
@@ -964,19 +907,19 @@ def calculate_volume(contours: list[CCContour], width: float = CC_ANALYSIS_WIDTH
 
     contour_width_mm = abs(contour_widths[0])
 
-    # Define the slab boundaries centered on the midplane (z=0)
-    z_min, z_max = -width / 2.0, width / 2.0
+    # Define the slab boundaries centered on the midplane (LR=0)
+    lr_min, lr_max = -width / 2.0, width / 2.0
 
     volume = 0.0
-    for i, z in enumerate(z_coords):
+    for i, lr_coord in enumerate(lr_coords):
         # Each contour represents a slab of contour_width_mm
-        # centered at its z position.
-        start = z - contour_width_mm / 2.0
-        end = z + contour_width_mm / 2.0
+        # centered at its LR position.
+        start = lr_coord - contour_width_mm / 2.0
+        end = lr_coord + contour_width_mm / 2.0
 
-        # Intersection of [start, end] and [z_min, z_max]
-        effective_start = max(start, z_min)
-        effective_end = min(end, z_max)
+        # Intersection of [start, end] and [lr_min, lr_max]
+        effective_start = max(start, lr_min)
+        effective_end = min(end, lr_max)
 
         effective_width = max(0.0, effective_end - effective_start)
         volume += areas[i] * effective_width
@@ -1008,14 +951,14 @@ def contours_for_analysis_width(contours: list[CCContour]) -> list[CCContour]:
 
     surface_contours = [contour.copy() for contour in contours]
     if len(surface_contours) == 1:
-        surface_contours[0].z_position = 0.0
+        surface_contours[0].lr_position = 0.0
         return surface_contours
 
     half_width = CC_ANALYSIS_WIDTH_MM / 2.0
-    for contour, z_position in zip(
+    for contour, lr_position in zip(
         surface_contours,
         np.linspace(half_width, -half_width, len(surface_contours)),
         strict=True,
     ):
-        contour.z_position = float(z_position)
+        contour.lr_position = float(lr_position)
     return surface_contours

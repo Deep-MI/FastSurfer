@@ -3,7 +3,6 @@ from typing import overload
 
 import nibabel as nib
 import numpy as np
-import SimpleITK as sitk
 from scipy.ndimage import affine_transform
 
 from CorpusCallosum.data.constants import CC_LABEL, FORNIX_LABEL, SUBSEGMENT_LABELS
@@ -24,37 +23,6 @@ from FastSurferCNN.utils import (
 from FastSurferCNN.utils.parallel import thread_executor
 
 logger = logging.get_logger(__name__)
-
-
-def make_midplane_affine(
-        orig_affine: AffineMatrix4x4,
-        slices_to_analyze: int = 1,
-        offset: int = 4,
-    ) -> AffineMatrix4x4:
-    """Create affine transformation matrix for midplane slices.
-
-    Parameters
-    ----------
-    orig_affine : AffineMatrix4x4
-        Original image affine matrix (4x4).
-    slices_to_analyze : int, default=1
-        Number of slices to analyze around midplane.
-    offset : int, default=4
-        Additional offset in x direction.
-
-    Returns
-    -------
-    AffineMatrix4x4
-        4x4 affine matrix for midplane slices.
-    """
-    # Create translation matrix to center on midplane
-    orig_to_seg = np.eye(4)
-    orig_to_seg[0, 3] = -256 // 2 + slices_to_analyze // 2 + offset
-
-    # Combine with original affine
-    seg_affine = orig_affine @ np.linalg.inv(orig_to_seg)
-
-    return seg_affine
 
 
 def correct_nodding(ac_pt: Vector2d, pc_pt: Vector2d) -> AffineMatrix3x3:
@@ -138,7 +106,8 @@ def calc_mapping_to_standard_space(
     target_shape: Shape3d,
     ac_coords_3d: Vector3d,
     pc_coords_3d: Vector3d,
-    orig_fsaverage_vox2vox: AffineMatrix4x4,
+    orig2fsavg_vox2vox: AffineMatrix4x4,
+    vox_size: Vector3d | None = None,
 ) -> tuple[AffineMatrix4x4, Vector3d, Vector3d, Vector3d, Vector3d]:
     """Get transformations to map image to standard space.
 
@@ -150,8 +119,11 @@ def calc_mapping_to_standard_space(
         AC coordinates in 3D space.
     pc_coords_3d : np.ndarray
         PC coordinates in 3D space.
-    orig_fsaverage_vox2vox : AffineMatrix4x4
+    orig2fsavg_vox2vox : AffineMatrix4x4
         Transformation matrix from original to fsaverage space.
+    vox_size : Vector3d, optional
+        Voxel size of the fsaverage-aligned (and standardized) grid in voxel axis order (LIA), used to make the nodding
+        correction a rigid rotation in mm for anisotropic voxels (default: isotropic).
 
     Returns
     -------
@@ -167,15 +139,15 @@ def calc_mapping_to_standard_space(
         PC coordinates in original space.
     """
     image_center = np.array(target_shape) / 2
+    scale = np.ones(3, dtype=float) if vox_size is None else np.asarray(vox_size, dtype=float)
 
-    # correct nodding
-    nod_correct_2d = correct_nodding(ac_coords_3d[1:3], pc_coords_3d[1:3])
+    # correct nodding, the rotation angle is determined in mm
+    nod_correct_2d = correct_nodding(ac_coords_3d[1:3] * scale[1:3], pc_coords_3d[1:3] * scale[1:3])
 
-    # convert 2D nodding correction to 3D transformation matrix
+    # convert 2D nodding correction (a rotation about the origin in mm) to a 3D voxel-space transformation matrix,
+    # conjugating with the voxel scaling (S^-1 R S) so the rotation is rigid in mm also for anisotropic voxels
     nod_correct_3d: AffineMatrix4x4 = np.eye(4, dtype=float)
-    nod_correct_3d[1:3, 1:3] = nod_correct_2d[:2, :2]  # Copy rotation part to y,z axes
-    # Copy translation part to y,z axes (usually no translation)
-    nod_correct_3d[1:3, 3] = nod_correct_2d[:2, 2]
+    nod_correct_3d[1:3, 1:3] = nod_correct_2d[:2, :2] * scale[np.newaxis, 1:3] / scale[1:3, np.newaxis]
 
     ac_coords_after_nodding: Vector3d = apply_transform_to_pt(
         ac_coords_3d, nod_correct_3d, inv=False,
@@ -187,7 +159,7 @@ def calc_mapping_to_standard_space(
     ac_to_center_translation: AffineMatrix4x4 = np.eye(4, dtype=float)
     ac_to_center_translation[:3, 3] = image_center - ac_coords_after_nodding
 
-    # correct nodding
+    # move AC to the image center
     ac_coords_standardized: Vector3d = apply_transform_to_pt(
         ac_coords_after_nodding, ac_to_center_translation, inv=False,
     )
@@ -196,7 +168,7 @@ def calc_mapping_to_standard_space(
     )
 
     standardized_to_orig_vox2vox: AffineMatrix4x4 = (
-        np.linalg.inv(orig_fsaverage_vox2vox)
+        np.linalg.inv(orig2fsavg_vox2vox)
         @ np.linalg.inv(nod_correct_3d)
         @ np.linalg.inv(ac_to_center_translation)
     )
@@ -254,7 +226,8 @@ def apply_transform_to_volume(
     if header is None:
         header = orig_image.header
     if save_vox2ras is None:
-        save_vox2ras = orig_image.affine @ interp_vox2vox
+        # output vox -> input vox -> RAS (interp_vox2vox maps input to output voxels)
+        save_vox2ras = orig_image.affine @ np.linalg.inv(interp_vox2vox)
     # transform / resample the volume with vox2vox, note this needs to be the inverse of input2output vox2vox!
     # affine_transform definition is: input_coord = matrix @ output_coord + offset ( == MATRIX_HOM @ output_coord_hom)
     # --> output_coord = inv(matrix) @ (input_coord - offset) ( == inv(MATRIX_HOM) @ input_coord_hom)
@@ -270,36 +243,6 @@ def apply_transform_to_volume(
         resampled_typecast = resampled.astype((header if header else orig_image).get_data_dtype())
         nib.save(as_mgh_image(resampled_typecast, save_vox2ras, header), output_path)
     return resampled
-
-
-def make_affine(simpleITKImage: sitk.Image) -> AffineMatrix4x4:
-    """Create an affine transformation matrix from a SimpleITK image.
-
-    Parameters
-    ----------
-    simpleITKImage : sitk.Image
-        Input SimpleITK image.
-
-    Returns
-    -------
-    np.ndarray
-        4x4 affine transformation matrix in RAS coordinates.
-
-    Notes
-    -----
-    The function:
-    1. Gets affine transform in LPS coordinates
-    2. Converts to RAS coordinates to match nibabel
-    3. Returns the final 4x4 transformation matrix
-    """
-    # get affine transform in LPS
-    c = [simpleITKImage.TransformContinuousIndexToPhysicalPoint(p) for p in np.eye(4)[:, :3]]
-    c = np.array(c)
-    affine = np.append(np.append(c[0:3] - c[3:], c[3:], axis=0), np.eye(4)[3], axis=1)
-    affine = np.transpose(affine)
-    # convert to RAS to match nibabel
-    affine = np.matmul(np.diag([-1.0, -1.0, 1.0, 1.0]), affine)
-    return affine
 
 
 @overload

@@ -34,13 +34,15 @@ from CorpusCallosum.data.constants import (
     DEFAULT_INPUT_PATHS,
     DEFAULT_OUTPUT_PATHS,
     FORNIX_LABEL,
+    LOCALIZATION_RESOLUTION_MM,
     THIRD_VENTRICLE_LABEL,
 )
-from CorpusCallosum.data.read_write import MGHHeaderDict, convert_numpy_to_json_serializable
+from CorpusCallosum.data.read_write import convert_numpy_to_json_serializable, init_mgh_header
 from CorpusCallosum.localization import inference as localization_inference
 from CorpusCallosum.registration.midsagittal_plane_alignment import find_midplane_transform
 from CorpusCallosum.segmentation import inference as segmentation_inference
 from CorpusCallosum.segmentation import segmentation_postprocessing
+from CorpusCallosum.shape.contour import CCContour
 from CorpusCallosum.shape.contour import calculate_volume as calculate_cc_volume_contour
 from CorpusCallosum.shape.postprocessing import (
     check_area_changes,
@@ -56,7 +58,7 @@ from CorpusCallosum.utils.mapping_helpers import (
     map_hard_segmentation_to_orig,
     map_softlabels_to_orig,
 )
-from CorpusCallosum.utils.types import SliceSelection, SubdivisionMethod
+from CorpusCallosum.utils.types import CCMeasuresDict, SliceSelection, SubdivisionMethod
 from FastSurferCNN.data_loader.conform import conform, is_conform
 from FastSurferCNN.data_loader.data_utils import as_mgh_image
 from FastSurferCNN.host_info import log_torch_info
@@ -69,7 +71,6 @@ from FastSurferCNN.utils import (
     Shape3d,
     Vector2d,
     logging,
-    nibabelHeader,
     nibabelImage,
 )
 from FastSurferCNN.utils.arg_types import path_or_none
@@ -179,14 +180,20 @@ def make_parser() -> argparse.ArgumentParser:
         "--contour_smoothing",
         type=int,
         default=5,
-        help="Gaussian sigma for smoothing during contour detection. Higher values mean a smoother CC outline, at the "
-             "cost of precision.",
+        help="Number of Laplace smoothing iterations for the CC contour. Higher values mean a smoother CC outline, at "
+             "the cost of precision.",
     )
 
     def _slice_selection(a: str) -> SliceSelection:
         if (b := a.lower()) in ("middle", "all"):
             return b
-        return int(a)
+        try:
+            slice_idx = int(a)
+        except ValueError as e:
+            raise argparse.ArgumentTypeError(f"must be 'middle', 'all' or a slice index, but got '{a}'") from e
+        if slice_idx < 0:
+            raise argparse.ArgumentTypeError(f"slice index must not be negative, but got {slice_idx}")
+        return slice_idx
 
     parser.add_argument(
         "--slice_selection",
@@ -379,16 +386,14 @@ def options_parse() -> argparse.Namespace:
             parser.error("When using --sd, you must also provide --sid.")
     elif hasattr(args, "sid") and args.sid:
         # If sid is provided without sd, that's an error
-        if not sd_value:
-            parser.error("When using --sid, you must also provide --sd.")
+        parser.error("When using --sid, you must also provide --sd.")
     elif hasattr(args, "conf_name") and args.conf_name:
         # Using file approach - make sure aseg_name was also provided
         if not (hasattr(args, "aseg_name") and args.aseg_name):
             parser.error("When using --conf_name, you must also provide --aseg_name.")
     elif hasattr(args, "aseg_name") and args.aseg_name:
         # If aseg_name is provided without conf_name, that's an error
-        if not (hasattr(args, "conf_name") and args.conf_name):
-            parser.error("When using --aseg_name, you must also provide --conf_name.")
+        parser.error("When using --aseg_name, you must also provide --conf_name.")
     else:
         parser.error("You must specify either --sd and --sid OR both --conf_name and --aseg_name.")
 
@@ -416,8 +421,10 @@ def options_parse() -> argparse.Namespace:
             "segmentation_in_orig",
             "cc_measures",
             "upright_lta",
+            "upright_volume",
             "orient_volume_lta",
             "cc_surf",
+            "cc_surf_vtk",
             "softlabels_cc",
             "softlabels_fn",
             "softlabels_background",
@@ -448,14 +455,17 @@ def options_parse() -> argparse.Namespace:
 def localize_ac_pc(
         orig_data: Image3d,
         aseg_nib: nibabelImage,
-        orig2midslice_vox2vox: AffineMatrix4x4,
+        orig2midslab_vox2vox: AffineMatrix4x4,
         model_localization: DenseNet,
         resample_shape: Shape3d,
+        voxel_size: tuple[float, float] = (1., 1.),
 ) -> tuple[Vector2d, Vector2d]:
     """Localize anterior and posterior commissure points in the brain.
 
     Uses a trained model to detect AC and PC points in mid-sagittal slices,
-    using the third ventricle as an anatomical reference.
+    using the third ventricle as an anatomical reference. The localization model works on a fixed-size patch at the
+    resolution it was trained at (LOCALIZATION_RESOLUTION_MM), so the slab is resampled to that resolution in the
+    I and A axes for the localization and the detected points are mapped back to the midslab voxels.
 
     Parameters
     ----------
@@ -463,47 +473,113 @@ def localize_ac_pc(
         Array of intensity data.
     aseg_nib : nibabelImage
         Subject's segmentation image in native subject space.
-    orig2midslice_vox2vox : np.ndarray
-        Transformation matrix from subject/native space to fsaverage space (in lia).
+    orig2midslab_vox2vox : np.ndarray
+        Transformation matrix from subject/native voxels to the voxels of the midslab (the upright fsaverage-aligned
+        slab around the midplane including one additional context slice on each side, LIA).
     model_localization : DenseNet
         Trained model for AC-PC detection.
     resample_shape : 3-tuple of ints
-        Number of slices to process.
+        Shape of the analysis slab (number of slices, I, A); two context slices are added for the localization.
+    voxel_size : pair of floats, default=(1., 1.)
+        Voxel size of the midslab in the I and A axes in mm.
 
     Returns
     -------
     ac_coords : np.ndarray
-        AC voxel coordinates with shape (2,) containing its [y,x] positions.
+        AC voxel coordinates with shape (2,) containing its [I, A] (LIA axes 1 and 2) positions.
     pc_coords : np.ndarray
-        PC voxel coordinates with shape (2,) containing its [y,x] positions.
+        PC voxel coordinates with shape (2,) containing its [I, A] (LIA axes 1 and 2) positions.
     """
     num_slices_to_analyze = resample_shape[0]
-    resample_shape = (num_slices_to_analyze + 2,) + resample_shape[1:]  # 2 for context slices
+    # midslab voxels -> localization voxels: same slices, I and A at the resolution of the localization model
+    # (midslab voxel i is at i * voxel_size mm from voxel 0, the localization grid shares voxel 0)
+    midslab2loc_scale = np.asarray(voxel_size, dtype=float) / LOCALIZATION_RESOLUTION_MM
+    orig2loc_vox2vox = np.diagflat([1., *midslab2loc_scale, 1.]) @ orig2midslab_vox2vox
+    loc_in_plane_shape = np.ceil(np.asarray(resample_shape[1:]) * midslab2loc_scale).astype(int)
+    resample_shape = (num_slices_to_analyze + 2, *map(int, loc_in_plane_shape))  # 2 for context slices
     _midslices_fut = thread_executor().submit(
         affine_transform,
         orig_data,
-        np.linalg.inv(orig2midslice_vox2vox),  # inverse is required for affine_transform
+        np.linalg.inv(orig2loc_vox2vox),  # inverse is required for affine_transform
         output_shape=resample_shape,
-        order=2,  # unclear, why this is not order=3
+        order=2,  # quadratic spline interpolation
         mode="constant",
         cval=0,
-        prefilter=True,  # unclear, why we are using a smoothing filter here
+        # interpolating spline (passes through the voxel values, no smoothing), may overshoot at sharp edges, the
+        # output keeps the input dtype, so for integer images (e.g. uint8), overshoots are clipped to the dtype range
+        prefilter=True,
     )
 
     # get center of third ventricle from aseg and map to fsaverage space (voxel coordinates)
     third_ventricle_mask = np.asarray(aseg_nib.dataobj) == THIRD_VENTRICLE_LABEL
-    third_ventricle_center = np.argwhere(third_ventricle_mask).mean(axis=0)
-    third_ventricle_center_vox = apply_transform_to_pt(third_ventricle_center, orig2midslice_vox2vox, inv=False)
+    if np.any(third_ventricle_mask):
+        third_ventricle_center = np.argwhere(third_ventricle_mask).mean(axis=0)
+        third_ventricle_center_vox = apply_transform_to_pt(
+            third_ventricle_center, orig2loc_vox2vox, inv=False,
+        )[1:]
+    else:
+        logger.warning(
+            f"Input segmentation does not contain third-ventricle label {THIRD_VENTRICLE_LABEL}; "
+            "using the center of the aligned localization field of view as the AC/PC crop anchor."
+        )
+        third_ventricle_center_vox = (np.asarray(resample_shape[1:], dtype=float) - 1) / 2
 
     # Get the analysis-width slab with 3 slices per inference
     # (cropping num_slices_to_analyze + 2 slices around the center).
     ac_coords, pc_coords = localization_inference.run_inference_on_slice(
         model_localization,
         _midslices_fut.result(),
-        third_ventricle_center_vox[1:],
+        third_ventricle_center_vox,
     )
 
-    return ac_coords, pc_coords
+    # localization voxels -> midslab voxels
+    return ac_coords / midslab2loc_scale, pc_coords / midslab2loc_scale
+
+
+def select_requested_slice_results(
+    slice_results: list[CCMeasuresDict | None],
+    segmentation_depth: int,
+    slice_selection: SliceSelection,
+) -> tuple[list[CCMeasuresDict | None], int | None, bool]:
+    """Align successful results to requested slices and select the target slice.
+
+    Returns the results in the order of the requested slices (None for failed slices), the position of the selected
+    result in that list, and whether it is a fallback: if the target slice failed, the nearest successful slice.
+    """
+    results_by_slice = {result["slice_index"]: result for result in slice_results if result is not None}
+    if slice_selection == "all":
+        requested_slice_indices = list(range(segmentation_depth))
+        selected_slice_idx = segmentation_depth // 2
+    elif slice_selection == "middle":
+        selected_slice_idx = segmentation_depth // 2
+        requested_slice_indices = [selected_slice_idx]
+    else:
+        selected_slice_idx = int(slice_selection)
+        requested_slice_indices = [selected_slice_idx]
+
+    requested_results = [results_by_slice.get(idx) for idx in requested_slice_indices]
+    target_position = requested_slice_indices.index(selected_slice_idx)
+    valid_positions = [i for i, result in enumerate(requested_results) if result is not None]
+    if not valid_positions:
+        return requested_results, None, False
+    selected_position = min(valid_positions, key=lambda i: (abs(i - target_position), i))
+    is_fallback = selected_position != target_position
+    if is_fallback:
+        logger.warning(
+            f"Morphometry of the middle CC slice {selected_slice_idx} failed; using the nearest successful slice "
+            f"{requested_results[selected_position]['slice_index']} instead."
+        )
+    return requested_results, selected_position, is_fallback
+
+
+def calculate_complete_contour_volume(
+    contours: list[CCContour],
+    num_failed_slices: int,
+) -> float | None:
+    """Calculate contour volume only when the requested slab is complete."""
+    if num_failed_slices > 0 or len(contours) <= 1:
+        return None
+    return calculate_cc_volume_contour(contours, width=CC_ANALYSIS_WIDTH_MM)
 
 
 def segment_cc(
@@ -516,29 +592,31 @@ def segment_cc(
     """Segment the corpus callosum using a trained model.
 
     Performs corpus callosum segmentation on mid-sagittal slices using a trained model, with AC-PC points as anatomical
-    references. Includes post-processing to clean the cc_seg_labels.
+    references. Includes post-processing to clean the segmentation.
 
     Parameters
     ----------
     midslices : np.ndarray
         Array of mid-sagittal slices in upright space and LIA-orientation.
     ac_coords : np.ndarray
-        AC voxel coordinates with shape (2,) containing its [y,x] positions.
+        AC voxel coordinates with shape (2,) containing its [I, A] (LIA axes 1 and 2) positions.
     pc_coords : np.ndarray
-        PC voxel coordinates with shape (2,) containing its [y,x] positions.
+        PC voxel coordinates with shape (2,) containing its [I, A] (LIA axes 1 and 2) positions.
     aseg_nib : nibabelImage
-        Subject's cc_seg_labels image.
+        Subject's segmentation image (used for the voxel size).
     model_segmentation : torch.nn.Module
-        Trained model for CC cc_seg_labels.
+        Trained model for CC segmentation.
 
     Returns
     -------
     cc_seg_labels : np.ndarray
-        Binary cc_seg_labels of the corpus callosum in upright space and LIA-orientation.
+        Label map of the corpus callosum (CC_LABEL) and fornix (FORNIX_LABEL), 0 elsewhere, in upright space and
+        LIA-orientation.
     cc_softlabels : np.ndarray
-        Soft cc_seg_labels probabilities of shape in upright space and LIA-orientation (H, W, D, C=3).
+        Soft label probabilities in upright space and LIA-orientation of shape (L, I, A, C=3), channels are
+        background, CC, and fornix.
     """
-    pre_clean_segmentation, inputs, cc_softlabels = segmentation_inference.run_inference_on_slice(
+    pre_clean_segmentation, cc_softlabels, crop_box = segmentation_inference.run_inference_on_slice(
         model_segmentation,
         midslices,
         ac_center=ac_coords,
@@ -548,14 +626,26 @@ def segment_cc(
 
     cc_seg_labels, cc_volume_mask = segmentation_postprocessing.clean_cc_segmentation(pre_clean_segmentation)
 
-    # print a warning if the cc_volume_mask touches the edge of the segmentation
-    if np.any(cc_volume_mask[:, [0, -1]]) or np.any(cc_volume_mask[:, :, [0, -1]]):
-        logger.warning("CC volume mask touches the edge of the cc_seg_labels field-of-view, CC might be truncated")
+    # print a warning if the cc_volume_mask touches the edge of the region segmented by the model (the crop box around
+    # AC and PC, outside the segmentation is padded as background), the crop box may also coincide with the image edge
+    truncated_sides = []
+    # LIA: the index increases towards inferior (axis 1) and anterior (axis 2)
+    for axis, sides, (start, stop) in zip((1, 2), (("superior", "inferior"), ("posterior", "anterior")), crop_box,
+                                          strict=True):
+        for side, idx in zip(sides, (start, stop - 1), strict=True):
+            if 0 <= idx < cc_volume_mask.shape[axis] and np.any(np.take(cc_volume_mask, idx, axis=axis)):
+                truncated_sides.append(side)
+    if truncated_sides:
+        logger.warning(
+            f"QC flag: The CC segmentation touches the {', '.join(truncated_sides)} edge of the segmented "
+            f"field-of-view (crop box around AC/PC), the CC might be truncated!"
+        )
 
-    # get voxels that were removed during cleaning
-    cleaned_mask = pre_clean_segmentation != cc_seg_labels
-    cc_softlabels[cleaned_mask, 1] = 0
-    cc_softlabels[cleaned_mask, :] /= np.sum(cc_softlabels[cleaned_mask, :], axis=-1, keepdims=True) + 1e-6
+    # Make the softlabels consistent with the cleaned segmentation: voxels removed during cleaning become background,
+    # voxels added during cleaning (connections between CC components) become CC
+    changed_mask = pre_clean_segmentation != cc_seg_labels
+    for channel, label_id in enumerate((0, CC_LABEL, FORNIX_LABEL)):
+        cc_softlabels[changed_mask, channel] = np.equal(cc_seg_labels[changed_mask], label_id)
 
     return cc_seg_labels, cc_softlabels
 
@@ -614,7 +704,7 @@ def main(
     subdivision_method : any of "shape", "vertical", "angular", "eigenvector", default="shape"
         Method for contour subdivision.
     contour_smoothing : int, default=5
-        Gaussian sigma for smoothing during contour detection.
+        Number of Laplace smoothing iterations of the contour polygon (lapy Polygon.smooth_laplace).
     save_template_dir : str or Path, optional
         Directory path where to save contours.txt and thickness_values.txt files. These files can be used to visualize
         the CC shape and volume in 3D. Files are only saved, if a valid directory path is passed.
@@ -671,13 +761,13 @@ def main(
 
     Notes
     -----
-    The function saves multiple outputs to specified paths or default locations in output_dir:
-    - cc_markers.json: Contains detected landmarks and measurements.
-    - midplane_slices.mgz: Extracted midplane slices.
-    - upright_volume.mgz: Volume aligned to standard orientation.
-    - segmentation.mgz: Corpus callosum segmentation.
-    - cc_postproc_results.json: Enhanced postprocessing results.
-    - Various visualization plots and transformation matrices.
+    The function saves outputs to the specified paths (see DEFAULT_OUTPUT_PATHS in CorpusCallosum.data.constants for
+    the defaults relative to the subject directory), e.g.:
+    - stats/callosum.CC.midslice.json and stats/callosum.CC.all_slices.json: landmarks and measurements.
+    - mri/callosum.CC.upright.mgz and mri/callosum.CC.orig.mgz: CC segmentation in upright and original space.
+    - mri/transforms/cc_up.lta and mri/transforms/orient_volume.lta: transforms to upright and standardized space.
+    - surf/callosum.surf and surf/callosum.thickness.w: CC surface and thickness overlay.
+    - QC images and visualizations.
 
     The pipeline consists of the following steps:
     1. Initializes environment and loads models.
@@ -767,6 +857,10 @@ def main(
             logger.error(error_message)
             return error_message
 
+    # MGH header of orig, e.g. for LTA geometries and surfaces; converting a NIfTI header directly
+    # (MGHHeader.from_header) does not carry over dimensions, voxel sizes and orientation
+    orig_header: MGHHeader = orig.header if isinstance(orig.header, MGHHeader) else nib.MGHImage.from_image(orig).header
+
     try:
         ac_coords_orig, pc_coords_orig = validate_landmarks_in_image(ac_coords, pc_coords, orig.shape)
     except ValueError as e:
@@ -780,6 +874,13 @@ def main(
     # slices_to_analyze must be odd
     if slices_to_analyze % 2 == 0:
         slices_to_analyze += 1
+    if slice_selection not in ("middle", "all") and not 0 <= int(slice_selection) < slices_to_analyze:
+        error_message = (
+            f"The slice index {slice_selection} passed as slice_selection is out of range, it must be in "
+            f"[0, {slices_to_analyze - 1}] for {slices_to_analyze} slices at {vox_size[0]:.3f} mm resolution."
+        )
+        logger.error(error_message)
+        return error_message
 
     logger.info(
         f"Segmenting {slices_to_analyze} slices ({CC_ANALYSIS_WIDTH_MM:g} mm width at "
@@ -807,13 +908,12 @@ def main(
         return str(e)
     orig2fsavg_vox2vox = midplane.orig2fsavg_vox2vox
     fsavg_vox2ras = midplane.fsavg_vox2ras
-    _fsavg_header_dict = midplane.fsavg_header_dict
-    _fsavg_shape = midplane.fsavg_shape
-    _base_middle_vox = midplane.base_middle_vox
+    fsavg_header_dict = midplane.fsavg_header_dict
+    base_middle_vox = midplane.base_middle_vox
     midline_shift_vox = midplane.midline_shift_vox
     midline_shift_diagnostics = midplane.midline_shift_diagnostics
     orig2fsavg_ras2ras = fsavg_vox2ras @ orig2fsavg_vox2vox @ np.linalg.inv(orig.affine)
-    fsavg_header = init_mgh_header(orig.header, _fsavg_header_dict)
+    fsavg_header = init_mgh_header(orig_header, fsavg_header_dict)
 
     # start saving upright volume, this is the image in fsaverage space but not yet oriented via AC-PC
     if sd.has_attribute("upright_volume"):
@@ -830,7 +930,7 @@ def main(
         )
 
     # calculate affine for segmentation volume
-    fsavg2midslice_vox2vox: AffineMatrix4x4 = offset_affine([-_base_middle_vox, 0, 0])
+    fsavg2midslice_vox2vox: AffineMatrix4x4 = offset_affine([-base_middle_vox, 0, 0])
     orig2midslice_vox2vox = fsavg2midslice_vox2vox @ orig2fsavg_vox2vox
 
     # calculate vox2vox for input resampling volumes
@@ -859,6 +959,7 @@ def main(
             _orig2midslab_vox2vox(additional_context=2),
             _model_localization.result(),
             target_shape,
+            voxel_size=(float(vox_size[1]), float(vox_size[2])),
         )
         landmark_source = "model"
 
@@ -870,10 +971,12 @@ def main(
             _orig2midslab_vox2vox(additional_context=num_context)
         ),  # inverse is required for affine_transform
         output_shape=target_shape,
-        order=2,  # @ClePol unclear, why this is not order=3
+        order=2,  # quadratic spline interpolation
         mode="constant",
         cval=0,
-        prefilter=True,  # unclear, why we are using a smoothing filter here
+        # interpolating spline (passes through the voxel values, no smoothing), may overshoot at sharp edges, the
+        # output keeps the input dtype, so for integer images (e.g. uint8), overshoots are clipped to the dtype range
+        prefilter=True,
     )
     cc_fn_softlabels: Image4d | None
     manual_has_fornix = False
@@ -917,7 +1020,7 @@ def main(
                         as_mgh_image(
                             cc_fn_softlabels[..., i],
                             fsaverage_midslab_vox2ras,
-                            orig.header,
+                            orig_header,
                             dtype=np.float32,
                         ),
                         sd.filename_by_attribute(f"cc_softlabels_{attr}"),
@@ -931,7 +1034,7 @@ def main(
             futures.append(
                 thread_executor().submit(
                     nib.save,
-                    as_mgh_image(cc_fn_seg_labels, fsaverage_midslab_vox2ras, orig.header),
+                    as_mgh_image(cc_fn_seg_labels, fsaverage_midslab_vox2ras, orig_header),
                     _cc_seg_path,
                 )
             )
@@ -943,11 +1046,11 @@ def main(
             slice_io_futures,
             cc_contours,
             num_failed_slices,
-            result_slice_indices,
+            _,
         ) = recon_cc_surf_measures_multi(
             segmentation=cc_fn_seg_labels,
             slice_selection=slice_selection,
-            orig_header=orig.header,
+            orig_header=orig_header,
             fsavg2midslab_vox2vox=fsavg2midslab_vox2vox,
             fsavg_vox2ras=fsavg_vox2ras,
             orig2fsavg_vox2vox=orig2fsavg_vox2vox,
@@ -969,15 +1072,18 @@ def main(
         slice_io_futures = []
         cc_contours = []
         num_failed_slices = cc_fn_seg_labels.shape[0] if slice_selection == "all" else 1
-        if slice_selection == "middle":
-            result_slice_indices = [cc_fn_seg_labels.shape[0] // 2]
-        elif slice_selection == "all":
-            result_slice_indices = list(range(cc_fn_seg_labels.shape[0]))
-        else:
-            result_slice_indices = [int(slice_selection)]
 
-    # Filter out None results for further processing
-    valid_slice_results = [r for r in slice_results if r is not None]
+    requested_slice_results, selected_slice_position, selected_slice_is_fallback = select_requested_slice_results(
+        slice_results,
+        cc_fn_seg_labels.shape[0],
+        slice_selection,
+    )
+    middle_slice_result = None if selected_slice_position is None else requested_slice_results[selected_slice_position]
+    selected_slice_idx = middle_slice_result["slice_index"] if middle_slice_result is not None else None
+
+    # Filter out failed results for aggregate processing while retaining the
+    # requested slice positions for JSON output and midslice selection.
+    valid_slice_results = [result for result in slice_results if result is not None]
     valid_cc_contours = [c for c in cc_contours if c is not None]
     outer_contours = []
     cc_volume_contour = None
@@ -991,38 +1097,14 @@ def main(
                 f"{num_failed_slices + len(valid_cc_contours)} slices. Results will only be included/saved for "
                 f"successful slices!"
             )
-        outer_contours = [slice_result["split_contours"][0] for slice_result in valid_slice_results]
+        # the full CC contour is the last of the split contours (the others are the subdivisions)
+        outer_contours = [slice_result["split_contours"][-1] for slice_result in valid_slice_results]
 
         if num_failed_slices == 0 and len(outer_contours) > 1 and not check_area_changes(outer_contours):
             logger.warning(
                 "Notable area differences were detected between consecutive CC slices. "
                 "Consider reviewing the segmentation."
             )
-
-    def _select_middle_valid_slice():
-        """Select the center slice result, or the nearest valid result."""
-        if not slice_results:
-            return None, None, None
-        target_idx = len(slice_results) // 2
-        if slice_results[target_idx] is not None:
-            return target_idx, result_slice_indices[target_idx], slice_results[target_idx]
-
-        valid_results = [
-            (abs(i - target_idx), i, result)
-            for i, result in enumerate(slice_results)
-            if result is not None
-        ]
-        if not valid_results:
-            return None, None, None
-
-        _, nearest_idx, nearest_result = min(valid_results)
-        logger.warning(
-            f"Middle slice morphometry failed; using nearest valid slice result at position {nearest_idx + 1} "
-            f"of {len(slice_results)}."
-        )
-        return nearest_idx, result_slice_indices[nearest_idx], nearest_result
-
-    selected_slice_position, selected_slice_idx, middle_slice_result = _select_middle_valid_slice()
 
     # Map automatic soft labels or the edited hard CC mask to original space.
     if sd.has_attribute("cc_orig_segfile"):
@@ -1093,31 +1175,44 @@ def main(
     per_slice_output_dict = {
         "slices": [
             convert_numpy_to_json_serializable({metric: result[metric] for metric in metrics}) if result else None
-            for result in slice_results
+            for result in requested_slice_results
         ],
     }
 
     ########## Save outputs ##########
     additional_metrics = {}
 
-    cc_num_voxel = segmentation_postprocessing.get_cc_num_voxel(
-        desired_width_mm=CC_ANALYSIS_WIDTH_MM,
-        cc_mask=np.equal(cc_fn_seg_labels, CC_LABEL),
-        voxel_size=vox_size,  # in LIA order
-    )
+    cc_mask = np.equal(cc_fn_seg_labels, CC_LABEL)
+    slices_without_cc = np.flatnonzero(~np.any(cc_mask, axis=(1, 2)))
+    if len(slices_without_cc) > 0:
+        logger.warning(
+            f"QC flag: The CC segmentation is empty in slice(s) {slices_without_cc.tolist()} of the "
+            f"{cc_mask.shape[0]} analyzed slices, the CC voxel count will be underestimated."
+        )
+    cc_num_voxel: float | None
+    try:
+        cc_num_voxel = segmentation_postprocessing.get_cc_num_voxel(
+            desired_width_mm=CC_ANALYSIS_WIDTH_MM,
+            cc_mask=cc_mask,
+            voxel_size=vox_size,  # in LIA order
+        )
+    except Exception as e:
+        logger.warning(f"QC flag: Could not compute the CC voxel count: {e}")
+        cc_num_voxel = None
     additional_metrics["cc_num_voxel"] = cc_num_voxel
     voxel_volume = np.prod(vox_size)
     additional_metrics["voxel_volume"] = voxel_volume
 
-    if num_failed_slices == 0 and len(valid_cc_contours) > 1:
-        logger.info(
-            f"CC voxel count: {cc_num_voxel} at {voxel_volume:.2f} mm^3 voxel volume => "
-            f"{cc_num_voxel * voxel_volume:.2f} mm^3"
-        )
-        cc_volume_contour = calculate_cc_volume_contour(valid_cc_contours, width=CC_ANALYSIS_WIDTH_MM)
+    cc_volume_contour = calculate_complete_contour_volume(valid_cc_contours, num_failed_slices)
+    if cc_volume_contour is not None:
+        if cc_num_voxel is not None:
+            logger.info(
+                f"CC voxel count: {cc_num_voxel} at {voxel_volume:.2f} mm^3 voxel volume => "
+                f"{cc_num_voxel * voxel_volume:.2f} mm^3"
+            )
         logger.info(f"CC volume contour: {cc_volume_contour}")
-    else:
-        cc_volume_contour = None
+    elif num_failed_slices > 0:
+        logger.warning("Skipping contour-based CC volume because the requested slice set is incomplete.")
 
     # surface-based volume estimate (not PV-corrected); only valid if all slices processed successfully
     additional_metrics["cc_volume"] = cc_volume_contour
@@ -1130,7 +1225,9 @@ def main(
         (ac_coords_vox_3d, pc_coords_vox_3d),
     )
     standardized2orig_vox2vox, ac_coords_standardized, pc_coords_standardized, ac_coords_orig, pc_coords_orig = (
-        calc_mapping_to_standard_space(fsavg_header["dims"][:3], ac_coords_3d, pc_coords_3d, orig2fsavg_vox2vox)
+        calc_mapping_to_standard_space(
+            fsavg_header["dims"][:3], ac_coords_3d, pc_coords_3d, orig2fsavg_vox2vox, vox_size=vox_size
+        )
     )
 
     # write output dict as csv
@@ -1147,11 +1244,7 @@ def main(
     additional_metrics["subdivision_ratios"] = subdivisions
     additional_metrics["selected_morphometry_slice"] = selected_slice_idx
     additional_metrics["selected_morphometry_slice_position"] = selected_slice_position
-    additional_metrics["selected_morphometry_slice_is_fallback"] = bool(
-        selected_slice_position is not None
-        and slice_results
-        and selected_slice_position != len(slice_results) // 2
-    )
+    additional_metrics["selected_morphometry_slice_is_fallback"] = selected_slice_is_fallback
     additional_metrics["contour_smoothing"] = contour_smoothing
     additional_metrics["slice_selection"] = slice_selection
     additional_metrics["midline_refine_shift_vox"] = float(midline_shift_vox)
@@ -1160,7 +1253,7 @@ def main(
     additional_metrics["segmentation_source"] = segmentation_source
 
     # QC checks
-    if len(outer_contours) > 1 and cc_volume_contour is not None:
+    if len(outer_contours) > 1 and cc_volume_contour is not None and cc_num_voxel is not None:
         cc_volume_voxel = cc_num_voxel * voxel_volume
         max_vol = max(cc_volume_voxel, cc_volume_contour)
         if max_vol > 0 and abs(cc_volume_voxel - cc_volume_contour) / max_vol > 0.2:
@@ -1224,16 +1317,16 @@ def main(
     if sd.has_attribute("cc_orient_volume_lta"):
         sd.filename_by_attribute("cc_orient_volume_lta").parent.mkdir(exist_ok=True, parents=True)
         # save lta to standardized space (fsaverage + nodding + ac to center)
-        fsavg2standardized_ras2ras = (
+        orig2standardized_ras2ras = (
                 fsavg_vox2ras @ np.linalg.inv(standardized2orig_vox2vox) @ np.linalg.inv(orig.affine)
         )
         logger.info(f"Saving LTA to standardized space: {sd.filename_by_attribute('cc_orient_volume_lta')}")
         futures.append(
             thread_executor().submit(
                 LTA.from_matrix(
-                    fsavg2standardized_ras2ras,
+                    orig2standardized_ras2ras,
                     str(sd.conf_name),
-                    orig.header,
+                    orig_header,
                     "standardized",
                     fsavg_header,
                 ).write,
@@ -1256,31 +1349,6 @@ def main(
     duration = (perf_counter_ns() - start) / 1e9
     logger.info(f"CorpusCallosum analysis pipeline {success_str} {duration:.2f} seconds.")
     return return_value
-
-
-def init_mgh_header(header: nibabelHeader, header_dict: MGHHeaderDict) -> MGHHeader:
-    """
-    Generates a MGHHeader object from a header and a header dictionary.
-
-    Parameters
-    ----------
-    header : nibabelHeader
-        The header object used to initialize the generated header.
-    header_dict : MGHHeaderDict
-        A dictionary of values to overwrite in the generated header.
-
-    Returns
-    -------
-    MGHHeader
-        The header updated with values in header_dict.
-    """
-    new_header: MGHHeader = MGHHeader.from_header(header)
-    if "dims" in header_dict:
-        new_header["dims"] = np.append(header_dict["dims"], [1])
-    for key in ("delta", "Pxyz_c", "Mdc"):
-        if key in header_dict:
-            new_header[key] = header_dict[key]
-    return new_header
 
 
 def save_cc_measures_json(cc_mid_measure_file: Path, metrics: dict[str, object]):

@@ -22,6 +22,35 @@ point the script to the exported template directory:
         --template_dir $HOME/my_fastsurfer_analysis/subjectX/cc_template \
         --output_dir $HOME/my_fastsurfer_analysis/subjectX/cc_visualization
 
+Native 3D Snapshot Color Controls
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The ``cc_mesh_snap.png`` output uses WhipperSnapPy's native heat palette.
+``--colormap diverging`` selects the matching palette in PNG and Plotly HTML;
+without ``--color_range``, it uses the symmetric range ``-M M`` of the largest
+absolute value, as the snapshot does. Other Matplotlib or legacy presets remain
+supported there, but produce a warning that native snapshots cannot use the
+selected palette.
+
+The following settings are forwarded to WhipperSnapPy:
+
+* ``--color_range -M M`` sets its saturation magnitude to ``M``. Asymmetric
+  ranges cannot be represented by native magnitude-based scaling; the snapshot
+  uses automatic limits with a warning, while PNG/HTML keep the requested range.
+* ``--threshold VALUE`` sets its native absolute-value cutoff. Unlike the
+  PNG/HTML neutral band, WhipperSnapPy also rescales the remaining colors above
+  the cutoff and uses its background gray for sub-threshold values. Identical
+  threshold settings therefore do not imply identical colors across renderers.
+* ``--legend TEXT`` replaces the snapshot caption as well as the PNG/HTML
+  colorbar label.
+
+When a requested saturation is at or below the native threshold, but some data
+remain above that threshold, the snapshot uses automatic saturation with a
+warning. Zero-valued or entirely thresholded overlays produce a plain gray
+mesh without a misleading colorbar. Invalid thresholds, ranges, and overlays
+produce explicit errors. These display controls do not alter exported scalar
+values or geometry.
+
 2D Visualization
 ~~~~~~~~~~~~~~~~
 
@@ -33,7 +62,29 @@ To visualize a 2D template (using ``--slice_selection middle --save_template_dir
     python3 $FASTSURFER_HOME/CorpusCallosum/cc_visualization.py \
         --template_dir $HOME/my_fastsurfer_analysis/subjectX/cc_template \
         --output_dir $HOME/my_fastsurfer_analysis/subjectX/cc_visualization \
-        --twoD
+        --twoD \
+        --colormap diverging
+
+The ``diverging`` preset uses WhipperSnapPy's FreeSurfer-style heat colors:
+negative values run from cyan to dark blue and positive values run from dark
+red to yellow. The four legacy FastSurfer presets remain available, and any
+registered Matplotlib colormap name can be passed directly, for example
+``--colormap viridis``, ``--colormap BrBG``, or ``--colormap RdBu_r``.
+
+For signed overlays, ``--threshold VALUE`` displays values with
+``abs(value) <= VALUE`` in neutral gray. For example,
+``--threshold 0.2 --color_range -1 1`` retains the diverging colors outside
+``[-0.2, 0.2]`` and shows that central interval in gray.
+A threshold of zero disables the neutral interval consistently in the 2D and
+interactive 3D renderers.
+
+The neutral threshold also works with ``--values_file`` and with logarithmic
+normalization (only positive values are allowed for a log scale).
+It differs from ``--upper_threshold``, which marks values *above* the cutoff
+with ``--threshold_color`` and sets the top of the 2D color scale to that cutoff.
+``--color_range`` is supported in every 2D value mode; with ``--log_scale``,
+both limits must be positive. Log scaling and upper thresholds require
+``--values_file``; neutral thresholds support both input formats.
 
 The template's ``thickness_values_<slice>.txt`` is a per-contour-vertex file,
 not a one-value-per-level-path profile. Each thickness measurement occurs at
@@ -131,7 +182,7 @@ Outputs
     - ``cc_mesh_overlay.curv``: FreeSurfer overlay file with thickness values
     - ``cc_mesh.html``: Interactive 3D mesh visualization
     - ``cc_mesh_snap.png``: Snapshot image of the 3D mesh
-    - ``midslice_2d.png``: 2D visualization of the middle slice
+    - ``cc_thickness_2d.png``: 2D visualization of the middle slice
 
 2D Mode Outputs (when ``--twoD`` is specified):
     - ``cc_thickness_2d.png``: 2D contour visualization with thickness colormap
