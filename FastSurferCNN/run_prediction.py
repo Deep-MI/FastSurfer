@@ -712,9 +712,9 @@ def main(
                 # the segmentation is already masked and its white matter islands flipped
                 LOGGER.info("Creating aseg based on segmentation...")
                 aseg = rta.reduce_to_aseg(pred_data)
-                aseg_name = subject.filename_in_subject_folder(aseg_name)
+                aseg_path = subject.filename_in_subject_folder(aseg_name)
                 # Change datatype to np.uint8, else mri_cc will fail!
-                futures.append(eval.async_save_img(aseg_name, aseg, orig_img, dtype=np.uint8))
+                futures.append(eval.async_save_img(aseg_path, aseg, orig_img, dtype=np.uint8))
             else:
                 message = (
                     "Not saving the aseg file, because we could not figure out where to store it. Please specify a "
