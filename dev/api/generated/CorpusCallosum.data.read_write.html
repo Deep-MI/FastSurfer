@@ -481,7 +481,7 @@
 <span id="corpuscallosum-data-read-write"></span><h1>CorpusCallosum.data.read_write<a class="headerlink" href="#module-CorpusCallosum.data.read_write" title="Link to this heading">¶</a></h1>
 <dl class="py class">
 <dt class="sig sig-object py" id="CorpusCallosum.data.read_write.MGHHeaderDict">
-<em class="property"><span class="pre">class</span><span class="w"> </span></em><span class="sig-prename descclassname"><span class="pre">CorpusCallosum.data.read_write.</span></span><span class="sig-name descname"><span class="pre">MGHHeaderDict</span></span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/3a1e92e/CorpusCallosum/data/read_write.py#L22-L28"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#CorpusCallosum.data.read_write.MGHHeaderDict" title="Link to this definition">¶</a></dt>
+<em class="property"><span class="pre">class</span><span class="w"> </span></em><span class="sig-prename descclassname"><span class="pre">CorpusCallosum.data.read_write.</span></span><span class="sig-name descname"><span class="pre">MGHHeaderDict</span></span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/28e386a/CorpusCallosum/data/read_write.py#L23-L29"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#CorpusCallosum.data.read_write.MGHHeaderDict" title="Link to this definition">¶</a></dt>
 <dd><p>A dictionary with the four required fields of a MGH Header.</p>
 <p class="rubric">Methods</p>
 <div class="table-wrapper autosummary longtable docutils container">
@@ -527,18 +527,41 @@
 
 <dl class="py function">
 <dt class="sig sig-object py" id="CorpusCallosum.data.read_write.convert_numpy_to_json_serializable">
-<span class="sig-prename descclassname"><span class="pre">CorpusCallosum.data.read_write.</span></span><span class="sig-name descname"><span class="pre">convert_numpy_to_json_serializable</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">obj</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/3a1e92e/CorpusCallosum/data/read_write.py#L31-L52"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#CorpusCallosum.data.read_write.convert_numpy_to_json_serializable" title="Link to this definition">¶</a></dt>
+<span class="sig-prename descclassname"><span class="pre">CorpusCallosum.data.read_write.</span></span><span class="sig-name descname"><span class="pre">convert_numpy_to_json_serializable</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">obj</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/28e386a/CorpusCallosum/data/read_write.py#L32-L56"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#CorpusCallosum.data.read_write.convert_numpy_to_json_serializable" title="Link to this definition">¶</a></dt>
 <dd><p>Convert numpy types to JSON serializable types.</p>
 <dl class="field-list">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><dl>
-<dt><strong>obj</strong><span class="classifier"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">dict</span></code></a>, <a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">list</span></code></a>, <a class="reference external" href="https://numpy.org/doc/stable/reference/generated/numpy.ndarray.html#numpy.ndarray" title="(in NumPy v2.5)"><code class="xref py py-obj docutils literal notranslate"><span class="pre">array</span></code></a>, <code class="xref py py-obj docutils literal notranslate"><span class="pre">number</span></code>, <code class="xref py py-obj docutils literal notranslate"><span class="pre">serializable</span></code></span></dt><dd><p>Object to convert to JSON serializable type.</p>
+<dt><strong>obj</strong><span class="classifier"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">dict</span></code></a>, <a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">list</span></code></a>, <a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">tuple</span></code></a>, <a class="reference external" href="https://numpy.org/doc/stable/reference/generated/numpy.ndarray.html#numpy.ndarray" title="(in NumPy v2.5)"><code class="xref py py-obj docutils literal notranslate"><span class="pre">array</span></code></a>, <code class="xref py py-obj docutils literal notranslate"><span class="pre">number</span></code>, <code class="xref py py-obj docutils literal notranslate"><span class="pre">serializable</span></code></span></dt><dd><p>Object to convert to JSON serializable type.</p>
 </dd>
 </dl>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
 <dd class="field-even"><dl class="simple">
-<dt><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#object" title="(in Python v3.15)"><code class="xref py py-obj docutils literal notranslate"><span class="pre">object</span></code></a></dt><dd><p>JSON serializable version of the input object.</p>
+<dt><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#object" title="(in Python v3.15)"><code class="xref py py-obj docutils literal notranslate"><span class="pre">object</span></code></a></dt><dd><p>JSON serializable version of the input object. Non-finite floats (NaN, inf) are converted to None (null in
+JSON), because NaN and Infinity are not valid JSON.</p>
+</dd>
+</dl>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="CorpusCallosum.data.read_write.init_mgh_header">
+<span class="sig-prename descclassname"><span class="pre">CorpusCallosum.data.read_write.</span></span><span class="sig-name descname"><span class="pre">init_mgh_header</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">header</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">header_dict</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/28e386a/CorpusCallosum/data/read_write.py#L59-L81"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#CorpusCallosum.data.read_write.init_mgh_header" title="Link to this definition">¶</a></dt>
+<dd><p>Generates a MGHHeader object from a header and a header dictionary.</p>
+<dl class="field-list">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><dl>
+<dt><strong>header</strong><span class="classifier"><code class="xref py py-obj docutils literal notranslate"><span class="pre">nibabelHeader</span></code></span></dt><dd><p>The header object used to initialize the generated header.</p>
+</dd>
+<dt><strong>header_dict</strong><span class="classifier"><a class="reference internal" href="#CorpusCallosum.data.read_write.MGHHeaderDict" title="CorpusCallosum.data.read_write.MGHHeaderDict"><code class="xref py py-obj docutils literal notranslate"><span class="pre">MGHHeaderDict</span></code></a></span></dt><dd><p>A dictionary of values to overwrite in the generated header.</p>
+</dd>
+</dl>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><dl class="simple">
+<dt><code class="xref py py-obj docutils literal notranslate"><span class="pre">MGHHeader</span></code></dt><dd><p>The header updated with values in header_dict.</p>
 </dd>
 </dl>
 </dd>
@@ -611,6 +634,7 @@
 <li><a class="reference internal" href="#">CorpusCallosum.data.read_write</a><ul>
 <li><a class="reference internal" href="#CorpusCallosum.data.read_write.MGHHeaderDict"><code class="docutils literal notranslate"><span class="pre">MGHHeaderDict</span></code></a></li>
 <li><a class="reference internal" href="#CorpusCallosum.data.read_write.convert_numpy_to_json_serializable"><code class="docutils literal notranslate"><span class="pre">convert_numpy_to_json_serializable()</span></code></a></li>
+<li><a class="reference internal" href="#CorpusCallosum.data.read_write.init_mgh_header"><code class="docutils literal notranslate"><span class="pre">init_mgh_header()</span></code></a></li>
 </ul>
 </li>
 </ul>

@@ -489,7 +489,8 @@
                            <span class="p">[</span><span class="o">--</span><span class="n">legend</span> <span class="n">LEGEND</span><span class="p">]</span> <span class="p">[</span><span class="o">--</span><span class="n">mode</span> <span class="p">{</span><span class="n">thickness</span><span class="p">,</span><span class="n">p</span><span class="o">-</span><span class="n">value</span><span class="p">,</span><span class="n">icc</span><span class="p">}]</span>
                            <span class="p">[</span><span class="o">--</span><span class="n">log_scale</span><span class="p">]</span> <span class="p">[</span><span class="o">--</span><span class="n">upper_threshold</span> <span class="n">VALUE</span><span class="p">]</span>
                            <span class="p">[</span><span class="o">--</span><span class="n">threshold_color</span> <span class="n">THRESHOLD_COLOR</span><span class="p">]</span> <span class="p">[</span><span class="o">--</span><span class="n">title</span> <span class="n">TITLE</span><span class="p">]</span>
-                           <span class="p">[</span><span class="o">--</span><span class="n">output_name</span> <span class="n">FILENAME</span><span class="p">]</span> <span class="p">[</span><span class="o">--</span><span class="n">twoD</span><span class="p">]</span> <span class="p">[</span><span class="o">-</span><span class="n">v</span><span class="p">]</span>
+                           <span class="p">[</span><span class="o">--</span><span class="n">output_name</span> <span class="n">FILENAME</span><span class="p">]</span> <span class="p">[</span><span class="o">--</span><span class="n">threshold</span> <span class="n">VALUE</span><span class="p">]</span>
+                           <span class="p">[</span><span class="o">--</span><span class="n">twoD</span><span class="p">]</span> <span class="p">[</span><span class="o">-</span><span class="n">v</span><span class="p">]</span>
 </pre></div>
 </div>
 <section id="CorpusCallosum.cc_visualization-make_parser-named-arguments">
@@ -502,10 +503,10 @@
 <dd><p>One-column CSV containing values ordered anterior to posterior. The first row is treated as a header. Uses the bundled fsaverage contour and generates a 2D plot; no template directory is required.</p>
 </dd>
 <dt><kbd>--output_dir</kbd></dt>
-<dd><p>Directory for output files. Writes: cc_mesh.html - Interactive 3D mesh visualization (HTML file) midslice_2d.png - 2D midslice visualization of the corpus callosum cc_mesh.vtk - VTK mesh file format cc_mesh.fssurf - FreeSurfer surface file cc_mesh_overlay.curv - FreeSurfer curvature overlay file cc_mesh_snap.png - Screenshot/snapshot of the 3D mesh (requires whippersnappy&gt;=2.1). If template_dir does not contain orig.mgz and cc_up.lta, &lt;output_dir&gt;/mri/upright.mgz is used as the fallback reference when available; otherwise FreeSurfer surfaces are written without a reference space.</p>
+<dd><p>Directory for output files. Writes: cc_mesh.html - Interactive 3D mesh visualization (HTML file) cc_thickness_2d.png - 2D midslice visualization of the corpus callosum cc_mesh.vtk - VTK mesh file format cc_mesh.fssurf - FreeSurfer surface file cc_mesh_overlay.curv - FreeSurfer curvature overlay file cc_mesh_snap.png - Screenshot/snapshot of the 3D mesh (requires whippersnappy&gt;=2.1). If template_dir does not contain orig.mgz and cc_up.lta, &lt;output_dir&gt;/mri/upright.mgz is used as the fallback reference when available; otherwise FreeSurfer surfaces are written without a reference space.</p>
 </dd>
 <dt><kbd>--resolution</kbd></dt>
-<dd><p>Legacy spacing in mm used when template contour files do not store slice positions.</p>
+<dd><p>Slice spacing in mm for templates without template_metadata.json (which stores the slice positions).</p>
 <p>Default: <code class="docutils literal notranslate"><span class="pre">1.0</span></code></p>
 </dd>
 <dt><kbd>--smoothing_window</kbd></dt>
@@ -513,15 +514,13 @@
 <p>Default: <code class="docutils literal notranslate"><span class="pre">5</span></code></p>
 </dd>
 <dt><kbd>--colormap</kbd></dt>
-<dd><p>Possible choices: red_to_blue, blue_to_red, red_to_yellow, yellow_to_red</p>
-<p>Colormap progression from lower to higher values: red_to_blue, blue_to_red, red_to_yellow or yellow_to_red.</p>
-<p>Default: <code class="docutils literal notranslate"><span class="pre">'red_to_yellow'</span></code></p>
+<dd><p>Colormap progression from lower to higher values. Predefined options: red_to_blue, blue_to_red, red_to_yellow, yellow_to_red, diverging (append _r to reverse). Any registered Matplotlib colormap name is also accepted for PNG/Plotly HTML. Default: red_to_yellow for templates, a mode-specific colormap for –values_file. WhipperSnapPy snapshots always use native heat colors, matching the diverging preset.</p>
 </dd>
 <dt><kbd>--color_range</kbd></dt>
-<dd><p>Specify the range for the colorbar (2 values: min max). Defaults to automatic choice.               (e.g. –color_range 0 10).</p>
+<dd><p>Specify colorbar limits (min max); defaults to automatic choice. Native snapshots support symmetric limits (-M M) only.</p>
 </dd>
 <dt><kbd>--legend</kbd></dt>
-<dd><p>Override the colorbar label.</p>
+<dd><p>Override the colorbar label and native snapshot caption.</p>
 </dd>
 <dt><kbd>--mode</kbd></dt>
 <dd><p>Possible choices: thickness, p-value, icc</p>
@@ -544,6 +543,9 @@
 </dd>
 <dt><kbd>--output_name</kbd></dt>
 <dd><p>Filename for the 2D PNG within –output_dir.</p>
+</dd>
+<dt><kbd>--threshold</kbd></dt>
+<dd><p>Show values with abs(value) &lt;= VALUE in neutral gray. Native snapshots also rescale colors above this absolute-value cutoff.</p>
 </dd>
 <dt><kbd>--twoD</kbd></dt>
 <dd><p>Generate 2D visualization instead of 3D mesh.</p>
@@ -568,6 +570,33 @@ python3<span class="w"> </span><span class="nv">$FASTSURFER_HOME</span>/CorpusCa
 </pre></div>
 </div>
 </section>
+<section id="native-3d-snapshot-color-controls">
+<h3>Native 3D Snapshot Color Controls<a class="headerlink" href="#native-3d-snapshot-color-controls" title="Link to this heading">¶</a></h3>
+<p>The <code class="docutils literal notranslate"><span class="pre">cc_mesh_snap.png</span></code> output uses WhipperSnapPy’s native heat palette.
+<code class="docutils literal notranslate"><span class="pre">--colormap</span> <span class="pre">diverging</span></code> selects the matching palette in PNG and Plotly HTML;
+without <code class="docutils literal notranslate"><span class="pre">--color_range</span></code>, it uses the symmetric range <code class="docutils literal notranslate"><span class="pre">-M</span> <span class="pre">M</span></code> of the largest
+absolute value, as the snapshot does. Other Matplotlib or legacy presets remain
+supported there, but produce a warning that native snapshots cannot use the
+selected palette.</p>
+<p>The following settings are forwarded to WhipperSnapPy:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">--color_range</span> <span class="pre">-M</span> <span class="pre">M</span></code> sets its saturation magnitude to <code class="docutils literal notranslate"><span class="pre">M</span></code>. Asymmetric
+ranges cannot be represented by native magnitude-based scaling; the snapshot
+uses automatic limits with a warning, while PNG/HTML keep the requested range.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">--threshold</span> <span class="pre">VALUE</span></code> sets its native absolute-value cutoff. Unlike the
+PNG/HTML neutral band, WhipperSnapPy also rescales the remaining colors above
+the cutoff and uses its background gray for sub-threshold values. Identical
+threshold settings therefore do not imply identical colors across renderers.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">--legend</span> <span class="pre">TEXT</span></code> replaces the snapshot caption as well as the PNG/HTML
+colorbar label.</p></li>
+</ul>
+<p>When a requested saturation is at or below the native threshold, but some data
+remain above that threshold, the snapshot uses automatic saturation with a
+warning. Zero-valued or entirely thresholded overlays produce a plain gray
+mesh without a misleading colorbar. Invalid thresholds, ranges, and overlays
+produce explicit errors. These display controls do not alter exported scalar
+values or geometry.</p>
+</section>
 <section id="id1">
 <h3>2D Visualization<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h3>
 <p>To visualize a 2D template (using <code class="docutils literal notranslate"><span class="pre">--slice_selection</span> <span class="pre">middle</span> <span class="pre">--save_template_dir</span> <span class="pre">...</span></code>):</p>
@@ -575,9 +604,31 @@ python3<span class="w"> </span><span class="nv">$FASTSURFER_HOME</span>/CorpusCa
 python3<span class="w"> </span><span class="nv">$FASTSURFER_HOME</span>/CorpusCallosum/cc_visualization.py<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--template_dir<span class="w"> </span><span class="nv">$HOME</span>/my_fastsurfer_analysis/subjectX/cc_template<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--output_dir<span class="w"> </span><span class="nv">$HOME</span>/my_fastsurfer_analysis/subjectX/cc_visualization<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--twoD
+<span class="w">    </span>--twoD<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--colormap<span class="w"> </span>diverging
 </pre></div>
 </div>
+<p>The <code class="docutils literal notranslate"><span class="pre">diverging</span></code> preset uses WhipperSnapPy’s FreeSurfer-style heat colors:
+negative values run from cyan to dark blue and positive values run from dark
+red to yellow. The four legacy FastSurfer presets remain available, and any
+registered Matplotlib colormap name can be passed directly, for example
+<code class="docutils literal notranslate"><span class="pre">--colormap</span> <span class="pre">viridis</span></code>, <code class="docutils literal notranslate"><span class="pre">--colormap</span> <span class="pre">BrBG</span></code>, or <code class="docutils literal notranslate"><span class="pre">--colormap</span> <span class="pre">RdBu_r</span></code>.</p>
+<p>For signed overlays, <code class="docutils literal notranslate"><span class="pre">--threshold</span> <span class="pre">VALUE</span></code> displays values with
+<code class="docutils literal notranslate"><span class="pre">abs(value)</span> <span class="pre">&lt;=</span> <span class="pre">VALUE</span></code> in neutral gray. For example,
+<code class="docutils literal notranslate"><span class="pre">--threshold</span> <span class="pre">0.2</span> <span class="pre">--color_range</span> <span class="pre">-1</span> <span class="pre">1</span></code> retains the diverging colors outside
+<code class="docutils literal notranslate"><span class="pre">[-0.2,</span> <span class="pre">0.2]</span></code> and shows that central interval in gray.
+Neutrality is decided on the data values, so it also holds for values outside
+<code class="docutils literal notranslate"><span class="pre">--color_range</span></code>: with <code class="docutils literal notranslate"><span class="pre">--threshold</span> <span class="pre">0.2</span> <span class="pre">--color_range</span> <span class="pre">0.5</span> <span class="pre">1</span></code>, 0.1 is gray
+and 0.4 gets the lowest color of the colormap.
+A threshold of zero disables the neutral interval consistently in the 2D and
+interactive 3D renderers.</p>
+<p>The neutral threshold also works with <code class="docutils literal notranslate"><span class="pre">--values_file</span></code> and with logarithmic
+normalization (only positive values are allowed for a log scale).
+It differs from <code class="docutils literal notranslate"><span class="pre">--upper_threshold</span></code>, which marks values <em>above</em> the cutoff
+with <code class="docutils literal notranslate"><span class="pre">--threshold_color</span></code> and sets the top of the 2D color scale to that cutoff.
+<code class="docutils literal notranslate"><span class="pre">--color_range</span></code> is supported in every 2D value mode; with <code class="docutils literal notranslate"><span class="pre">--log_scale</span></code>,
+both limits must be positive. Log scaling and upper thresholds require
+<code class="docutils literal notranslate"><span class="pre">--values_file</span></code>; neutral thresholds support both input formats.</p>
 <p>The template’s <code class="docutils literal notranslate"><span class="pre">thickness_values_&lt;slice&gt;.txt</span></code> is a per-contour-vertex file,
 not a one-value-per-level-path profile. Each thickness measurement occurs at
 both ends of its level path, so the non-empty measurements follow the contour
@@ -666,7 +717,7 @@ a separate FreeSurfer installation.</p>
 <li><p><code class="docutils literal notranslate"><span class="pre">cc_mesh_overlay.curv</span></code>: FreeSurfer overlay file with thickness values</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">cc_mesh.html</span></code>: Interactive 3D mesh visualization</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">cc_mesh_snap.png</span></code>: Snapshot image of the 3D mesh</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">midslice_2d.png</span></code>: 2D visualization of the middle slice</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">cc_thickness_2d.png</span></code>: 2D visualization of the middle slice</p></li>
 </ul>
 </dd>
 <dt>2D Mode Outputs (when <code class="docutils literal notranslate"><span class="pre">--twoD</span></code> is specified):</dt><dd><ul class="simple">
@@ -743,6 +794,7 @@ a separate FreeSurfer installation.</p>
 <li><a class="reference internal" href="#CorpusCallosum.cc_visualization-make_parser-named-arguments">Named Arguments</a></li>
 <li><a class="reference internal" href="#usage-examples">Usage Examples</a><ul>
 <li><a class="reference internal" href="#d-visualization">3D Visualization</a></li>
+<li><a class="reference internal" href="#native-3d-snapshot-color-controls">Native 3D Snapshot Color Controls</a></li>
 <li><a class="reference internal" href="#id1">2D Visualization</a></li>
 </ul>
 </li>

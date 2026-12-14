@@ -481,7 +481,7 @@
 <span id="corpuscallosum-shape-curvature"></span><h1>CorpusCallosum.shape.curvature<a class="headerlink" href="#module-CorpusCallosum.shape.curvature" title="Link to this heading">¶</a></h1>
 <dl class="py function">
 <dt class="sig sig-object py" id="CorpusCallosum.shape.curvature.calculate_curvature_metrics">
-<span class="sig-prename descclassname"><span class="pre">CorpusCallosum.shape.curvature.</span></span><span class="sig-name descname"><span class="pre">calculate_curvature_metrics</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">midline</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">split_points</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/3a1e92e/CorpusCallosum/shape/curvature.py#L62-L114"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#CorpusCallosum.shape.curvature.calculate_curvature_metrics" title="Link to this definition">¶</a></dt>
+<span class="sig-prename descclassname"><span class="pre">CorpusCallosum.shape.curvature.</span></span><span class="sig-name descname"><span class="pre">calculate_curvature_metrics</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">midline</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">split_points</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">subdivision_lines</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/28e386a/CorpusCallosum/shape/curvature.py#L125-L182"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#CorpusCallosum.shape.curvature.calculate_curvature_metrics" title="Link to this definition">¶</a></dt>
 <dd><p>Calculate curvature metrics for the CC midline, including overall mean,
 body (central 65%), and subsegment curvatures.</p>
 <dl class="field-list">
@@ -489,26 +489,34 @@ body (central 65%), and subsegment curvatures.</p>
 <dd class="field-odd"><dl>
 <dt><strong>midline</strong><span class="classifier"><code class="xref py py-obj docutils literal notranslate"><span class="pre">Points2dType</span></code></span></dt><dd><p>Equidistant points along the midline.</p>
 </dd>
-<dt><strong>split_points</strong><span class="classifier"><a class="reference external" href="https://numpy.org/doc/stable/reference/generated/numpy.ndarray.html#numpy.ndarray" title="(in NumPy v2.5)"><code class="xref py py-obj docutils literal notranslate"><span class="pre">np.ndarray</span></code></a></span></dt><dd><p>Points on the midline where it was split (for orthogonal subdivision).</p>
+<dt><strong>split_points</strong><span class="classifier"><a class="reference external" href="https://numpy.org/doc/stable/reference/generated/numpy.ndarray.html#numpy.ndarray" title="(in NumPy v2.5)"><code class="xref py py-obj docutils literal notranslate"><span class="pre">np.ndarray</span></code></a></span></dt><dd><p>Array of shape (K, 2) of points where the midline is split. For the ‘shape’ subdivision these lie on the
+midline; for the other subdivision methods they are the centers of the subdivision lines (inside the CC).
+The midline is split at the midline points closest to these points.</p>
+</dd>
+<dt><strong>subdivision_lines</strong><span class="classifier"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">list</span></code></a> <code class="xref py py-obj docutils literal notranslate"><span class="pre">of</span></code> <a class="reference external" href="https://numpy.org/doc/stable/reference/generated/numpy.ndarray.html#numpy.ndarray" title="(in NumPy v2.5)"><code class="xref py py-obj docutils literal notranslate"><span class="pre">np.ndarray</span></code></a>, <code class="xref py py-obj docutils literal notranslate"><span class="pre">optional</span></code></span></dt><dd><p>Subdivision lines, each of shape (2, 2) in the same space as <code class="xref py py-obj docutils literal notranslate"><span class="pre">midline</span></code>. If passed, the midline is split
+where it intersects the subdivision lines instead of at the closest point to <code class="xref py py-obj docutils literal notranslate"><span class="pre">split_points</span></code> (exact for all
+subdivision methods).</p>
 </dd>
 </dl>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
 <dd class="field-even"><dl>
-<dt><strong>mean_curvature</strong><span class="classifier"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">float</span></code></a></span></dt><dd><p>Overall mean curvature.</p>
+<dt><strong>mean_curvature</strong><span class="classifier"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">float</span></code></a></span></dt><dd><p>Overall mean absolute turning angle of the midline in degrees per sample step, see <a class="reference internal" href="#CorpusCallosum.shape.curvature.compute_mean_curvature" title="CorpusCallosum.shape.curvature.compute_mean_curvature"><code class="xref py py-obj docutils literal notranslate"><span class="pre">compute_mean_curvature</span></code></a>.</p>
 </dd>
-<dt><strong>curvature_body</strong><span class="classifier"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">float</span></code></a></span></dt><dd><p>Mean curvature of the central 65% of the midline.</p>
+<dt><strong>curvature_body</strong><span class="classifier"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">float</span></code></a></span></dt><dd><p>Mean absolute turning angle of the central 65% of the midline in degrees per sample step.</p>
 </dd>
-<dt><strong>curvature_subsegments</strong><span class="classifier"><a class="reference external" href="https://numpy.org/doc/stable/reference/generated/numpy.ndarray.html#numpy.ndarray" title="(in NumPy v2.5)"><code class="xref py py-obj docutils literal notranslate"><span class="pre">np.ndarray</span></code></a></span></dt><dd><p>Mean curvature for each subsegment.</p>
-</dd>
-</dl>
+<dt><strong>curvature_subsegments</strong><span class="classifier"><a class="reference external" href="https://numpy.org/doc/stable/reference/generated/numpy.ndarray.html#numpy.ndarray" title="(in NumPy v2.5)"><code class="xref py py-obj docutils literal notranslate"><span class="pre">np.ndarray</span></code></a></span></dt><dd><p>Mean absolute turning angle for each subsegment in degrees per sample step.</p>
 </dd>
 </dl>
+</dd>
+</dl>
+<p class="rubric">Notes</p>
+<p>All values depend on the number of midline points (<code class="xref py py-obj docutils literal notranslate"><span class="pre">num_thickness_points</span></code>), see <a class="reference internal" href="#CorpusCallosum.shape.curvature.compute_mean_curvature" title="CorpusCallosum.shape.curvature.compute_mean_curvature"><code class="xref py py-obj docutils literal notranslate"><span class="pre">compute_mean_curvature</span></code></a>.</p>
 </dd></dl>
 
 <dl class="py function">
 <dt class="sig sig-object py" id="CorpusCallosum.shape.curvature.compute_curvature">
-<span class="sig-prename descclassname"><span class="pre">CorpusCallosum.shape.curvature.</span></span><span class="sig-name descname"><span class="pre">compute_curvature</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">path</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/3a1e92e/CorpusCallosum/shape/curvature.py#L20-L40"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#CorpusCallosum.shape.curvature.compute_curvature" title="Link to this definition">¶</a></dt>
+<span class="sig-prename descclassname"><span class="pre">CorpusCallosum.shape.curvature.</span></span><span class="sig-name descname"><span class="pre">compute_curvature</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">path</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/28e386a/CorpusCallosum/shape/curvature.py#L20-L40"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#CorpusCallosum.shape.curvature.compute_curvature" title="Link to this definition">¶</a></dt>
 <dd><p>Compute curvature by computing edge angles.</p>
 <dl class="field-list">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
@@ -528,8 +536,8 @@ body (central 65%), and subsegment curvatures.</p>
 
 <dl class="py function">
 <dt class="sig sig-object py" id="CorpusCallosum.shape.curvature.compute_mean_curvature">
-<span class="sig-prename descclassname"><span class="pre">CorpusCallosum.shape.curvature.</span></span><span class="sig-name descname"><span class="pre">compute_mean_curvature</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">path</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/3a1e92e/CorpusCallosum/shape/curvature.py#L43-L59"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#CorpusCallosum.shape.curvature.compute_mean_curvature" title="Link to this definition">¶</a></dt>
-<dd><p>Compute mean absolute curvature of a path in degrees.</p>
+<span class="sig-prename descclassname"><span class="pre">CorpusCallosum.shape.curvature.</span></span><span class="sig-name descname"><span class="pre">compute_mean_curvature</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">path</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/28e386a/CorpusCallosum/shape/curvature.py#L43-L66"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#CorpusCallosum.shape.curvature.compute_mean_curvature" title="Link to this definition">¶</a></dt>
+<dd><p>Compute the mean absolute turning angle of a path in degrees per sample step.</p>
 <dl class="field-list">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><dl>
@@ -539,11 +547,16 @@ body (central 65%), and subsegment curvatures.</p>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
 <dd class="field-even"><dl class="simple">
-<dt><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">float</span></code></a></dt><dd><p>Mean absolute curvature of the path in degrees.</p>
+<dt><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">float</span></code></a></dt><dd><p>Mean absolute turning angle between consecutive edges of the path in degrees (per sample step).</p>
 </dd>
 </dl>
 </dd>
 </dl>
+<p class="rubric">Notes</p>
+<p>This is not curvature in deg/mm: the value is averaged per sample step and therefore depends on the sampling
+density of <code class="xref py py-obj docutils literal notranslate"><span class="pre">path</span></code>. For the CC midline, which is sampled equidistantly with <code class="xref py py-obj docutils literal notranslate"><span class="pre">num_thickness_points</span></code> points, values
+are only comparable between analyses that use the same <code class="xref py py-obj docutils literal notranslate"><span class="pre">num_thickness_points</span></code> (default 100), but they are
+invariant to the size (length) of the CC.</p>
 </dd></dl>
 
 </section>

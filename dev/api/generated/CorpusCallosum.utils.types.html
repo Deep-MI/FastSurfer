@@ -481,7 +481,7 @@
 <span id="corpuscallosum-utils-types"></span><h1>CorpusCallosum.utils.types<a class="headerlink" href="#module-CorpusCallosum.utils.types" title="Link to this heading">¶</a></h1>
 <dl class="py class">
 <dt class="sig sig-object py" id="CorpusCallosum.utils.types.CCMeasuresDict">
-<em class="property"><span class="pre">class</span><span class="w"> </span></em><span class="sig-prename descclassname"><span class="pre">CorpusCallosum.utils.types.</span></span><span class="sig-name descname"><span class="pre">CCMeasuresDict</span></span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/3a1e92e/CorpusCallosum/utils/types.py#L28-L77"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#CorpusCallosum.utils.types.CCMeasuresDict" title="Link to this definition">¶</a></dt>
+<em class="property"><span class="pre">class</span><span class="w"> </span></em><span class="sig-prename descclassname"><span class="pre">CorpusCallosum.utils.types.</span></span><span class="sig-name descname"><span class="pre">CCMeasuresDict</span></span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/28e386a/CorpusCallosum/utils/types.py#L28-L83"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#CorpusCallosum.utils.types.CCMeasuresDict" title="Link to this definition">¶</a></dt>
 <dd><p>TypedDict for corpus callosum measures.</p>
 <p class="rubric">Attributes</p>
 <div class="table-wrapper docutils container">
@@ -500,13 +500,13 @@
 <td><p>(float) Length along the midline.</p></td>
 </tr>
 <tr class="row-odd"><td><p><strong>thickness</strong></p></td>
-<td><p>(float) Array of thickness measurements.</p></td>
+<td><p>(float) Mean thickness across all level paths.</p></td>
 </tr>
 <tr class="row-even"><td><p><strong>curvature</strong></p></td>
-<td><p>(float) Array of curvature measurements.</p></td>
+<td><p>(float) Mean absolute turning angle of the midline in degrees per midline sample step (depends on num_thickness_points).</p></td>
 </tr>
 <tr class="row-odd"><td><p><strong>thickness_profile</strong></p></td>
-<td><p>(np.ndarray of type float) Thickness measurements along the contour.</p></td>
+<td><p>(np.ndarray of type float) Thickness measurements (level path lengths) from anterior to posterior along the midline.</p></td>
 </tr>
 <tr class="row-even"><td><p><strong>total_area</strong></p></td>
 <td><p>(float) Total area of the CC.</p></td>
@@ -520,10 +520,19 @@
 <tr class="row-odd"><td><p><strong>midline_equidistant</strong></p></td>
 <td><p>(np.ndarray) Equidistant points along midline in AS-slice coordinates.</p></td>
 </tr>
+<tr class="row-even"><td><p><strong>curvature_subsegments</strong></p></td>
+<td><p>(np.ndarray) Curvature (same unit as curvature) of the midline within each subsegment.</p></td>
+</tr>
+<tr class="row-odd"><td><p><strong>curvature_body</strong></p></td>
+<td><p>(float) Curvature (same unit as curvature) of the midline within the body of the CC.</p></td>
+</tr>
 <tr class="row-even"><td><p><strong>levelpaths</strong></p></td>
 <td><p>(list of np.ndarray) Paths for thickness measurements in AS-slice coordinates.</p></td>
 </tr>
-<tr class="row-odd"><td><p><strong>slice_index</strong></p></td>
+<tr class="row-odd"><td><p><strong>subdivision_lines</strong></p></td>
+<td><p>(list of np.ndarray) Lines dividing the subsegments in AS-slice coordinates, each given by its two endpoints on the contour.</p></td>
+</tr>
+<tr class="row-even"><td><p><strong>slice_index</strong></p></td>
 <td><p>(int) Index of the processed slice.</p></td>
 </tr>
 </tbody>

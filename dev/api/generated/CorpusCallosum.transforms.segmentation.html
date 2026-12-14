@@ -481,7 +481,7 @@
 <span id="corpuscallosum-transforms-segmentation"></span><h1>CorpusCallosum.transforms.segmentation<a class="headerlink" href="#module-CorpusCallosum.transforms.segmentation" title="Link to this heading">¶</a></h1>
 <dl class="py class">
 <dt class="sig sig-object py" id="CorpusCallosum.transforms.segmentation.CropAroundACPC">
-<em class="property"><span class="pre">class</span><span class="w"> </span></em><span class="sig-prename descclassname"><span class="pre">CorpusCallosum.transforms.segmentation.</span></span><span class="sig-name descname"><span class="pre">CropAroundACPC</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="o"><span class="pre">*</span></span><span class="n"><span class="pre">args</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/3a1e92e/CorpusCallosum/transforms/segmentation.py#L21-L114"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#CorpusCallosum.transforms.segmentation.CropAroundACPC" title="Link to this definition">¶</a></dt>
+<em class="property"><span class="pre">class</span><span class="w"> </span></em><span class="sig-prename descclassname"><span class="pre">CorpusCallosum.transforms.segmentation.</span></span><span class="sig-name descname"><span class="pre">CropAroundACPC</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="o"><span class="pre">*</span></span><span class="n"><span class="pre">args</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/28e386a/CorpusCallosum/transforms/segmentation.py#L21-L121"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#CorpusCallosum.transforms.segmentation.CropAroundACPC" title="Link to this definition">¶</a></dt>
 <dd><p>Crop image around anterior and posterior commissure points.</p>
 <p>A transform that crops the input image around the AC and PC points with
 optional padding and random translation.</p>
@@ -539,77 +539,6 @@ optional padding and random translation.</p>
 </li>
 <li><dl class="simple">
 <dt>res<span class="classifier">float</span></dt><dd><p>Voxel resolution in mm</p>
-</dd>
-</dl>
-</li>
-</ul>
-</dd></dl>
-
-<dl class="py class">
-<dt class="sig sig-object py" id="CorpusCallosum.transforms.segmentation.CropAroundACPCtrack">
-<em class="property"><span class="pre">class</span><span class="w"> </span></em><span class="sig-prename descclassname"><span class="pre">CorpusCallosum.transforms.segmentation.</span></span><span class="sig-name descname"><span class="pre">CropAroundACPCtrack</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="o"><span class="pre">*</span></span><span class="n"><span class="pre">args</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/3a1e92e/CorpusCallosum/transforms/segmentation.py#L117-L179"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#CorpusCallosum.transforms.segmentation.CropAroundACPCtrack" title="Link to this definition">¶</a></dt>
-<dd><p>Crop image around AC-PC points and update their coordinates.</p>
-<p>Extends CropAroundACPC to also adjust the AC and PC center coordinates
-after cropping to maintain their correct positions in the cropped image.</p>
-<dl class="field-list">
-<dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><dl>
-<dt><strong>keys</strong><span class="classifier"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">list</span></code></a>[<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">str</span></code></a>]</span></dt><dd><p>Keys of the data dictionary to apply the transform to.</p>
-</dd>
-<dt><strong>allow_missing_keys</strong><span class="classifier"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">bool</span></code></a>, <code class="xref py py-obj docutils literal notranslate"><span class="pre">optional</span></code></span></dt><dd><p>Whether to allow missing keys in the data dictionary, by default False.</p>
-</dd>
-<dt><strong>padding_mm</strong><span class="classifier"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">float</span></code></a>, <code class="xref py py-obj docutils literal notranslate"><span class="pre">optional</span></code></span></dt><dd><p>Padding around AC-PC region in millimeters, by default 10.</p>
-</dd>
-<dt><strong>random_translate</strong><span class="classifier"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">float</span></code></a>, <code class="xref py py-obj docutils literal notranslate"><span class="pre">optional</span></code></span></dt><dd><p>Maximum random translation in voxels, by default 0.</p>
-</dd>
-</dl>
-</dd>
-</dl>
-<p class="rubric">Methods</p>
-<div class="table-wrapper autosummary longtable docutils container">
-<table class="autosummary longtable docutils align-default">
-<tbody>
-<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">__call__</span></code>(data)</p></td>
-<td><p>Apply the transform to the data.</p></td>
-</tr>
-<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">call_update</span></code>(data)</p></td>
-<td><p>This function is to be called after every <code class="xref py py-obj docutils literal notranslate"><span class="pre">self.__call__(data)</span></code>, update <code class="xref py py-obj docutils literal notranslate"><span class="pre">data[key_transforms]</span></code> and <code class="xref py py-obj docutils literal notranslate"><span class="pre">data[key_meta_dict]</span></code> using the content from MetaTensor <code class="xref py py-obj docutils literal notranslate"><span class="pre">data[key]</span></code>, for MetaTensor backward compatibility 0.9.0.</p></td>
-</tr>
-<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">first_key</span></code>(data)</p></td>
-<td><p>Get the first available key of <code class="xref py py-obj docutils literal notranslate"><span class="pre">self.keys</span></code> in the input <code class="xref py py-obj docutils literal notranslate"><span class="pre">data</span></code> dictionary.</p></td>
-</tr>
-<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">key_iterator</span></code>(data, *extra_iterables)</p></td>
-<td><p>Iterate across keys and optionally extra iterables.</p></td>
-</tr>
-<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">randomize</span></code>(data)</p></td>
-<td><p>Within this method, <code class="xref py py-attr docutils literal notranslate"><span class="pre">self.R</span></code> should be used, instead of <code class="xref py py-obj docutils literal notranslate"><span class="pre">np.random</span></code>, to introduce random factors.</p></td>
-</tr>
-<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">set_random_state</span></code>([seed, state])</p></td>
-<td><p>Set the random state locally, to control the randomness, the derived classes should use <code class="xref py py-attr docutils literal notranslate"><span class="pre">self.R</span></code> instead of <code class="xref py py-obj docutils literal notranslate"><span class="pre">np.random</span></code> to introduce random factors.</p></td>
-</tr>
-</tbody>
-</table>
-</div>
-<p class="rubric">Notes</p>
-<p>The transform expects the following keys in the data dictionary:</p>
-<ul class="simple">
-<li><dl class="simple">
-<dt>AC_center<span class="classifier">np.ndarray</span></dt><dd><p>Coordinates of anterior commissure</p>
-</dd>
-</dl>
-</li>
-<li><dl class="simple">
-<dt>PC_center<span class="classifier">np.ndarray</span></dt><dd><p>Coordinates of posterior commissure</p>
-</dd>
-</dl>
-</li>
-<li><dl class="simple">
-<dt>AC_center_original<span class="classifier">np.ndarray</span></dt><dd><p>Original coordinates of anterior commissure</p>
-</dd>
-</dl>
-</li>
-<li><dl class="simple">
-<dt>PC_center_original<span class="classifier">np.ndarray</span></dt><dd><p>Original coordinates of posterior commissure</p>
 </dd>
 </dl>
 </li>
@@ -681,7 +610,6 @@ after cropping to maintain their correct positions in the cropped image.</p>
             <ul>
 <li><a class="reference internal" href="#">CorpusCallosum.transforms.segmentation</a><ul>
 <li><a class="reference internal" href="#CorpusCallosum.transforms.segmentation.CropAroundACPC"><code class="docutils literal notranslate"><span class="pre">CropAroundACPC</span></code></a></li>
-<li><a class="reference internal" href="#CorpusCallosum.transforms.segmentation.CropAroundACPCtrack"><code class="docutils literal notranslate"><span class="pre">CropAroundACPCtrack</span></code></a></li>
 </ul>
 </li>
 </ul>
