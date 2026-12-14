@@ -322,23 +322,32 @@ def _upright_reference_from_template(
     header's volume_info. Therefore callers must first convert mesh RAS to voxel
     coordinates in the same volume whose header is passed to ``write_fssurf``.
 
+    The mesh is centered on the midplane (R=0 on the midplane), which is at
+    ``midplane_r_mm`` of the template metadata in upright/fsaverage RAS (0 if
+    the template has no metadata), so the mesh is shifted back by that offset.
+
     For Freeview inspection with orig.mgz, the preferred path uses orig.mgz plus
     ``cc_up.lta``. The LTA maps orig scanner RAS to upright/fsaverage RAS, so
-    ``inv(LTA @ orig.affine)`` maps mesh RAS directly to orig voxel coordinates.
-    If only an upright volume is available, the fallback writes a surface for
-    that upright volume instead.
+    ``inv(centering @ LTA @ orig.affine)`` maps mesh RAS directly to orig voxel
+    coordinates. If only an upright volume is available, the fallback writes a
+    surface for that upright volume instead.
     """
+    metadata = _load_template_metadata(template_dir)
+    midplane_r = 0.0 if metadata is None else float(metadata.get("midplane_r_mm", 0.0))
+    upright2midplane_centered_ras2ras = np.eye(4)
+    upright2midplane_centered_ras2ras[0, 3] = -midplane_r
+
     orig_image = template_dir / "mri" / "orig.mgz"
     upright_lta = template_dir / "mri" / "transforms" / "cc_up.lta"
     if orig_image.exists() and upright_lta.exists():
         image = nib.load(orig_image)
         upright_vox2ras = LTA.read(upright_lta).r2r() @ image.affine
-        return image.header, np.linalg.inv(upright_vox2ras)
+        return image.header, np.linalg.inv(upright2midplane_centered_ras2ras @ upright_vox2ras)
 
     upright_image = output_dir / "mri" / "upright.mgz"
     if upright_image.exists():
         image = nib.load(upright_image)
-        return image.header, np.linalg.inv(image.affine)
+        return image.header, np.linalg.inv(upright2midplane_centered_ras2ras @ image.affine)
 
     return None, None
 

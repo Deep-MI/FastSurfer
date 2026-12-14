@@ -291,6 +291,8 @@ def recon_cc_surf_measures_multi(
                 idx for idx, contour in zip(slices_to_recon, cc_contours_by_slice, strict=True) if contour is not None
             ],
             "selected_slice_index": selected_center_slice,
+            # contours are centered on the midplane, which is at this R coordinate in upright/fsaverage RAS
+            "midplane_r_mm": midplane_r,
             "slice_positions_mm": {
                 str(idx): contour.lr_position
                 for idx, contour in zip(slices_to_recon, cc_contours_by_slice, strict=True) if contour is not None
