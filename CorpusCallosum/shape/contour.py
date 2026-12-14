@@ -39,7 +39,13 @@ import FastSurferCNN.utils.logging as logging
 from CorpusCallosum.data.constants import CC_ANALYSIS_WIDTH_MM
 from CorpusCallosum.shape.endpoint_heuristic import find_cc_endpoints, smooth_contour
 from CorpusCallosum.shape.thickness import cc_thickness
-from CorpusCallosum.utils.colormaps import get_colormap, resolve_color_range, with_neutral_range
+from CorpusCallosum.utils.colormaps import (
+    NEUTRAL_COLOR,
+    get_colormap,
+    neutral_mask,
+    resolve_color_range,
+    with_neutral_range,
+)
 from CorpusCallosum.utils.types import Points2dType
 from FastSurferCNN.utils import AffineMatrix4x4, Mask2d, Vector2d
 
@@ -561,6 +567,8 @@ class CCContour:
         if threshold is not None:
             if not np.isfinite(threshold) or threshold < 0:
                 raise ValueError("Threshold must be a finite, non-negative value")
+            # The colormap shows the part of the neutral interval inside the color range (also in the colorbar);
+            # values outside the color range are grayed by the overlay below, which decides on the data values.
             if log_scale:
                 if threshold > norm.vmin:
                     # LogNorm cannot normalize zero or negative thresholds.
@@ -568,6 +576,13 @@ class CCContour:
                     cmap = with_neutral_range(cmap, (0.0, 1.0), (0.0, float(norm(threshold))))
             else:
                 cmap = with_neutral_range(cmap, (norm.vmin, norm.vmax), (-threshold, threshold))
+            neutral_pixels = neutral_mask(masked_values, (-threshold, threshold))
+            if upper_threshold is not None:
+                # values above the upper threshold keep threshold_color
+                with np.errstate(invalid="ignore"):
+                    neutral_pixels &= ~(masked_values > upper_threshold)
+        else:
+            neutral_pixels = None
         if upper_threshold is not None:
             # Apply the over color to the underlying map, not the neutral interval.
             cmap = cmap.with_extremes(over=threshold_color)
@@ -590,6 +605,18 @@ class CCContour:
             norm=norm,
             transform=transform,
         )
+        if neutral_pixels is not None and neutral_pixels.any():
+            # Gray layer for values in the neutral interval, interpolated in its alpha channel only.
+            neutral_layer = np.empty((*neutral_pixels.shape, 4))
+            neutral_layer[...] = matplotlib.colors.to_rgba(NEUTRAL_COLOR)
+            neutral_layer[..., 3] = neutral_pixels
+            plt.imshow(
+                neutral_layer,
+                extent=(x_min - margin, x_max + margin, y_min - margin, y_max + margin),
+                origin="lower",
+                interpolation="bilinear",
+                transform=transform,
+            )
 
         if colorbar:
             # Add a colorbar

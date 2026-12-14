@@ -20,13 +20,16 @@ import nibabel as nib
 import numpy as np
 import plotly.graph_objects as go
 from lapy import TriaMesh
+from matplotlib.colors import Normalize, to_hex, to_rgba
 from plotly.io import write_html as plotly_write_html
 
 import FastSurferCNN.utils.logging as logging
 from CorpusCallosum.shape.contour import CCContour
 from CorpusCallosum.utils.colormaps import (
+    NEUTRAL_COLOR,
     as_plotly_colorscale,
     get_colormap,
+    neutral_mask,
     neutral_range_fraction,
     resolve_color_range,
 )
@@ -314,10 +317,10 @@ class CCMesh(lapy.TriaMesh):
             data_min, data_max = resolve_color_range(np.asarray(self.mesh_vertex_colors), color_range)
         if threshold is not None and thickness_overlay and self.mesh_vertex_colors is not None:
             assert data_min is not None and data_max is not None
-            neutral_range = (-threshold, threshold) if np.isscalar(threshold) else threshold
+            neutral_range = (-threshold, threshold) if np.isscalar(threshold) else tuple(threshold)
             neutral_fraction = neutral_range_fraction((data_min, data_max), neutral_range)
         else:
-            neutral_fraction = None
+            neutral_range = neutral_fraction = None
         selected_colormap = as_plotly_colorscale(selected_cmap, neutral_range=neutral_fraction)
 
         # Calculate data ranges and center
@@ -342,34 +345,50 @@ class CCMesh(lapy.TriaMesh):
             "lighting": dict(ambient=0.9, diffuse=0.1, roughness=0.3),
         }
 
+        colorbar_trace = None
         if thickness_overlay and self.mesh_vertex_colors is not None:
-            mesh_args.update(
-                {
-                    "intensity": self.mesh_vertex_colors,  # Add intensity values for colorbar
-                    "showscale": True,
-                    "colorbar": dict(
-                        title=dict(
-                            text=legend,
-                            font=dict(size=35, color="white"),  # Increase title font size and make white
-                            side="right",  # Place title on right side
-                        ),
-                        len=0.55,  # Make colorbar shorter
-                        thickness=35,  # Make colorbar wider
-                        tickfont=dict(size=30, color="white"),  # Increase tick font size and make white
-                        tickformat=".1f",  # Show one decimal place
+            colorbar_args = {
+                "showscale": True,
+                "colorbar": dict(
+                    title=dict(
+                        text=legend,
+                        font=dict(size=35, color="white"),  # Increase title font size and make white
+                        side="right",  # Place title on right side
                     ),
-                    "opacity": 1,
-                    "colorscale": selected_colormap,
-                }
-            )
-
-            # Set the colorbar range
-            mesh_args["cmin"] = data_min
-            mesh_args["cmax"] = data_max
+                    len=0.55,  # Make colorbar shorter
+                    thickness=35,  # Make colorbar wider
+                    tickfont=dict(size=30, color="white"),  # Increase tick font size and make white
+                    tickformat=".1f",  # Show one decimal place
+                ),
+                "colorscale": selected_colormap,
+                # Set the colorbar range
+                "cmin": data_min,
+                "cmax": data_max,
+            }
+            mesh_args["opacity"] = 1
+            if neutral_range is None:
+                mesh_args.update(intensity=self.mesh_vertex_colors, **colorbar_args)
+            else:
+                # Plotly clips intensities to [cmin, cmax] before coloring, so values outside the color range cannot
+                # be shown in gray by the colorscale. Color the vertices explicitly, deciding neutrality on the data
+                # values, and show the colorbar with an invisible marker.
+                vertex_values = np.asarray(self.mesh_vertex_colors, dtype=float)
+                vertex_rgba = selected_cmap(Normalize(vmin=data_min, vmax=data_max)(vertex_values))
+                vertex_rgba[neutral_mask(vertex_values, neutral_range)] = to_rgba(NEUTRAL_COLOR)
+                mesh_args["vertexcolor"] = [to_hex(rgba, keep_alpha=False) for rgba in vertex_rgba]
+                colorbar_trace = go.Scatter3d(
+                    x=[center[0]], y=[center[1]], z=[center[2]],
+                    mode="markers",
+                    marker=dict(color=[data_min], opacity=0, **colorbar_args),
+                    hoverinfo="skip",
+                    showlegend=False,
+                )
         else:
             mesh_args["color"] = "lightsteelblue"
 
         fig.add_trace(go.Mesh3d(**mesh_args))
+        if colorbar_trace is not None:
+            fig.add_trace(colorbar_trace)
 
         # Calculate axis ranges to maintain equal aspect ratio
         ranges = []

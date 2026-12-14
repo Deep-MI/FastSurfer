@@ -75,6 +75,9 @@ For signed overlays, ``--threshold VALUE`` displays values with
 ``abs(value) <= VALUE`` in neutral gray. For example,
 ``--threshold 0.2 --color_range -1 1`` retains the diverging colors outside
 ``[-0.2, 0.2]`` and shows that central interval in gray.
+Neutrality is decided on the data values, so it also holds for values outside
+``--color_range``: with ``--threshold 0.2 --color_range 0.5 1``, 0.1 is gray
+and 0.4 gets the lowest color of the colormap.
 A threshold of zero disables the neutral interval consistently in the 2D and
 interactive 3D renderers.
 

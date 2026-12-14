@@ -145,6 +145,22 @@ def neutral_range_fraction(
     return (neutral_min - data_min) / (data_max - data_min), (neutral_max - data_min) / (data_max - data_min)
 
 
+def neutral_mask(values: np.ndarray, neutral_range: tuple[float, float]) -> np.ndarray:
+    """Return which (finite) values lie in ``neutral_range``, edges included; none if the interval is empty.
+
+    Neutrality is decided on the data values, so values outside the color range are neutral exactly when they lie in
+    ``neutral_range``.
+    """
+    values = np.asarray(values, dtype=float)
+    neutral_min, neutral_max = neutral_range
+    if neutral_min > neutral_max:
+        raise ValueError("Neutral range minimum must not exceed its maximum.")
+    if neutral_min == neutral_max:
+        return np.zeros(values.shape, dtype=bool)
+    with np.errstate(invalid="ignore"):
+        return (values >= neutral_min) & (values <= neutral_max)
+
+
 def with_neutral_range(
     colormap: str | Colormap,
     color_range: tuple[float, float],
@@ -157,6 +173,10 @@ def with_neutral_range(
     The colormap is resampled to about ``samples`` colors (a multiple of its own number of colors, so the other colors
     stay the same) and the colors in the neutral interval are replaced. A neutral interval narrower than one color
     still gets one.
+
+    Only values inside ``color_range`` are covered: values outside it keep the colormap's under and over colors,
+    because one color cannot be right for all of them when ``neutral_range`` extends beyond ``color_range``. Use
+    :func:`neutral_mask` on the data values to show those in ``neutral_color``.
     """
     cmap = get_colormap(colormap) if isinstance(colormap, str) else colormap
     fraction = neutral_range_fraction(color_range, neutral_range)
@@ -170,9 +190,6 @@ def with_neutral_range(
         in_band[min(int(np.mean(np.clip(fraction, 0.0, 1.0)) * num_colors), num_colors - 1)] = True
     neutral = to_rgba(neutral_color)
     colors[in_band] = neutral
-    # values beyond the color range are neutral only if the neutral interval extends beyond it
     return ListedColormap(colors, name=f"{cmap.name}_thresholded").with_extremes(
-        bad=cmap.get_bad(),
-        under=neutral if fraction[0] < 0.0 else cmap.get_under(),
-        over=neutral if fraction[1] > 1.0 else cmap.get_over(),
+        bad=cmap.get_bad(), under=cmap.get_under(), over=cmap.get_over(),
     )
