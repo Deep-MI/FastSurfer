@@ -366,15 +366,25 @@ class CCMesh(lapy.TriaMesh):
                 "cmax": data_max,
             }
             mesh_args["opacity"] = 1
-            if neutral_range is None:
+            vertex_values = np.asarray(self.mesh_vertex_colors, dtype=float)
+            if neutral_range is not None:
+                vertex_is_neutral = neutral_mask(vertex_values, neutral_range)
+                # Plotly clips intensities to [cmin, cmax] before looking them up in the colorscale, so the
+                # colorscale shows a vertex outside the color range as gray exactly when its clipped value is in
+                # the neutral interval. The intensity path (sharp band edges inside triangles) is therefore only
+                # right if that agrees with the vertex's own value; missing (NaN) values also need explicit colors.
+                use_vertex_colors = np.isnan(vertex_values).any() or not np.array_equal(
+                    vertex_is_neutral, neutral_mask(np.clip(vertex_values, data_min, data_max), neutral_range),
+                )
+            else:
+                use_vertex_colors = False
+            if not use_vertex_colors:
                 mesh_args.update(intensity=self.mesh_vertex_colors, **colorbar_args)
             else:
-                # Plotly clips intensities to [cmin, cmax] before coloring, so values outside the color range cannot
-                # be shown in gray by the colorscale. Color the vertices explicitly, deciding neutrality on the data
-                # values, and show the colorbar with an invisible marker.
-                vertex_values = np.asarray(self.mesh_vertex_colors, dtype=float)
+                # Color the vertices explicitly, deciding neutrality on the data values (missing values are
+                # neutral), and show the colorbar with an invisible marker.
                 vertex_rgba = selected_cmap(Normalize(vmin=data_min, vmax=data_max)(vertex_values))
-                vertex_rgba[neutral_mask(vertex_values, neutral_range)] = to_rgba(NEUTRAL_COLOR)
+                vertex_rgba[vertex_is_neutral | np.isnan(vertex_values)] = to_rgba(NEUTRAL_COLOR)
                 mesh_args["vertexcolor"] = [to_hex(rgba, keep_alpha=False) for rgba in vertex_rgba]
                 colorbar_trace = go.Scatter3d(
                     x=[center[0]], y=[center[1]], z=[center[2]],
