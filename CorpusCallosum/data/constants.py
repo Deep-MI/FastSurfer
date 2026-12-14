@@ -15,7 +15,6 @@
 from FastSurferCNN.utils.parser_defaults import FASTSURFER_ROOT
 
 ### Constants
-WEIGHTS_PATH = FASTSURFER_ROOT / "checkpoints"
 FSAVERAGE_TARGET_PATH = FASTSURFER_ROOT / "CorpusCallosum" / "data" / "fsaverage_target.json"
 FSAVERAGE_CC_CONTOUR_PATH = FASTSURFER_ROOT / "CorpusCallosum" / "data" / "fsaverage_cc_contour.json"
 FSAVERAGE_REGISTRATION_LABELS = (
@@ -23,12 +22,16 @@ FSAVERAGE_REGISTRATION_LABELS = (
     41, 42, 43, 44, 46, 47, 49, 50, 51, 52, 53, 54, 58, 60, 62, 63, 77, 85,
     251, 252, 253, 254, 255,
 )
-FSAVERAGE_MIDDLE = 128  # Middle slice index in fsaverage space
+# LR position of the fsaverage midplane relative to voxel 0, in mm (slice index 128 of the 1 mm fsaverage grid, the
+# index on grids resampled to other resolutions is FSAVERAGE_MIDPLANE_MM / voxel size)
+FSAVERAGE_MIDPLANE_MM = 128.0
 # Width of the corpus callosum slab used for segmentation, measures, and surfaces.
 CC_ANALYSIS_WIDTH_MM = 5.0
+LOCALIZATION_RESOLUTION_MM = 1.0  # in-plane (I, A) resolution the AC/PC localization model was trained at
+CC_TEMPLATE_METADATA_FILENAME = "template_metadata.json"
 CC_LABEL = 192  # Label value for corpus callosum in segmentation
 FORNIX_LABEL = 250  # Label value for fornix in segmentation
-THIRD_VENTRICLE_LABEL = 4  # Label value for third ventricle in segmentation
+THIRD_VENTRICLE_LABEL = 14  # FreeSurfer label value for the third ventricle
 SUBSEGMENT_LABELS = [251, 252, 253, 254, 255]  # labels for subsegments in segmentation
 
 DEFAULT_INPUT_PATHS = {

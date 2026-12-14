@@ -70,11 +70,6 @@ class CropAroundACPC(RandomizableTransform, MapTransform):
         """
         d = dict(data)
 
-        if "AC_center_original" not in d:
-            d["AC_center_original"] = d["AC_center"].copy()
-        if "PC_center_original" not in d:
-            d["PC_center_original"] = d["PC_center"].copy()
-
         if self.random_translate > 0:
             random_translate = np.random.randint(-self.random_translate, self.random_translate, size=2)
         else:
@@ -85,16 +80,17 @@ class CropAroundACPC(RandomizableTransform, MapTransform):
 
         ac_pc = np.stack([ac_center, pc_center], axis=0)
 
-        ac_pc_bottomleft = np.min(ac_pc, axis=0).astype(int)
-        ac_pc_topright = np.max(ac_pc, axis=0).astype(int)
+        ac_pc_min = np.min(ac_pc, axis=0).astype(int)
+        ac_pc_max = np.max(ac_pc, axis=0).astype(int)
 
         voxel_padding: np.ndarray[tuple[Literal[2]], np.dtype[np.int_]] = np.round(
             self.padding_mm / d["res"]).astype(int)
 
-        crop_left = ac_pc_bottomleft[1] - int(voxel_padding[0] * 1.5) + random_translate[0]
-        crop_right = ac_pc_topright[1] + voxel_padding[0] // 2 + random_translate[0]
-        crop_top = ac_pc_bottomleft[2] - voxel_padding[1] + random_translate[1]
-        crop_bottom = ac_pc_topright[2] + voxel_padding[1] + random_translate[1]
+        # crop range along the inferior/superior (i) and anterior/posterior (a) axes of the LIA image
+        crop_start_i = ac_pc_min[1] - int(voxel_padding[0] * 1.5) + random_translate[0]
+        crop_stop_i = ac_pc_max[1] + voxel_padding[0] // 2 + random_translate[0]
+        crop_start_a = ac_pc_min[2] - voxel_padding[1] + random_translate[1]
+        crop_stop_a = ac_pc_max[2] + voxel_padding[1] + random_translate[1]
 
         keys_to_process = [key for key in self.keys if key in d.keys()]
 
@@ -106,75 +102,20 @@ class CropAroundACPC(RandomizableTransform, MapTransform):
             return d
 
         first_key = keys_to_process[0]
-        d["to_pad"] = crop_left, d[first_key].shape[2] - crop_right, crop_top, d[first_key].shape[3] - crop_bottom
+        shape_i, shape_a = d[first_key].shape[2:4]
+        # Keep the crop inside the image: a negative start would wrap around in the slicing below and a stop beyond
+        # the image would make the padding in to_pad negative. The part of the crop box outside the image is
+        # background (it is padded back as background after inference).
+        crop_start_i, crop_stop_i = max(int(crop_start_i), 0), min(int(crop_stop_i), shape_i)
+        crop_start_a, crop_stop_a = max(int(crop_start_a), 0), min(int(crop_stop_a), shape_a)
+        if crop_stop_i <= crop_start_i or crop_stop_a <= crop_start_a:
+            raise ValueError(
+                f"The crop box around AC {ac_center} and PC {pc_center} does not overlap the image of shape "
+                f"{(shape_i, shape_a)} (I, A); the AC/PC localization likely failed."
+            )
+        d["to_pad"] = crop_start_i, shape_i - crop_stop_i, crop_start_a, shape_a - crop_stop_a
 
         for key in keys_to_process:
-            d[key] = d[key][:, :, crop_left:crop_right, crop_top:crop_bottom]
+            d[key] = d[key][:, :, crop_start_i:crop_stop_i, crop_start_a:crop_stop_a]
 
         return d
-
-
-class CropAroundACPCtrack(CropAroundACPC):
-    """Crop image around AC-PC points and update their coordinates.
-
-    Extends CropAroundACPC to also adjust the AC and PC center coordinates
-    after cropping to maintain their correct positions in the cropped image.
-
-    Parameters
-    ----------
-    keys : list[str]
-        Keys of the data dictionary to apply the transform to.
-    allow_missing_keys : bool, optional
-        Whether to allow missing keys in the data dictionary, by default False.
-    padding_mm : float, optional
-        Padding around AC-PC region in millimeters, by default 10.
-    random_translate : float, optional
-        Maximum random translation in voxels, by default 0.
-
-    Notes
-    -----
-    The transform expects the following keys in the data dictionary:
-
-    - AC_center : np.ndarray
-        Coordinates of anterior commissure
-    - PC_center : np.ndarray
-        Coordinates of posterior commissure
-    - AC_center_original : np.ndarray
-        Original coordinates of anterior commissure
-    - PC_center_original : np.ndarray
-        Original coordinates of posterior commissure
-
-    """
-
-    def __call__(self, data: dict) -> dict:
-        """Apply the transform to the data.
-
-        Parameters
-        ----------
-        data : dict
-            Dictionary containing the data to transform.
-
-        Returns
-        -------
-        dict
-            Transformed data dictionary with updated AC and PC coordinates.
-        """
-
-        
-        # First call parent class to get cropped image
-        d = super().__call__(data)
-        
-        # Get the crop coordinates that were used
-        pad_left, pad_right, pad_top, pad_bottom = d["to_pad"]
-
-        # Adjust AC and PC center coordinates based on cropping
-        if "AC_center" in d:
-            d["AC_center"][1] = d["AC_center_original"][1] - pad_left.item()
-            d["AC_center"][2] = d["AC_center_original"][2] - pad_top.item()
-            
-        if "PC_center" in d:
-            d["PC_center"][1] = d["PC_center_original"][1] - pad_left.item()
-            d["PC_center"][2] = d["PC_center_original"][2] - pad_top.item()
-
-        return d
-    
