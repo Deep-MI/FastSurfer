@@ -183,15 +183,10 @@ def find_levelpath_through_point(
     -----
     The level set may consist of multiple components, e.g. small additional arcs or loops where vfunc is not
     perfectly monotonic along the boundary. Only open components (from boundary to boundary) are considered, and
-    the one closest to point is returned. If the level set is degenerate (e.g. runs along mesh edges), the level is
-    nudged slightly.
+    the one closest to point is returned.
     """
-    vrange = float(np.ptp(vfunc))
-    for nudge in (0., 1e-9, -1e-9):
-        curves = [c for c in tria.extract_level_paths(vfunc, level + nudge * vrange) if not c.closed]
-        if curves:
-            break
-    else:
+    curves = [c for c in tria.extract_level_paths(vfunc, level) if not c.closed]
+    if not curves:
         raise ValueError(f"No open level path found at level {level}.")
     curve = min(curves, key=lambda c: _distance_to_polyline(point, c.points[:, :2]))
     return curve.points, curve.length()
