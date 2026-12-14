@@ -84,15 +84,26 @@ def as_plotly_colorscale(
 
     ``neutral_range`` is an interval of the colormap domain [0, 1] shown in ``neutral_color``; Plotly accepts repeated
     positions, so its edges are exact.
+
+    The colorscale has at most ``samples`` entries, including the neutral interval's edges: the WebGL colormap of
+    Plotly's Mesh3d accepts at most 256 entries and draws nothing for a trace with more.
     """
-    if samples < 2:
-        raise ValueError("A Plotly colorscale requires at least two samples.")
     cmap = get_colormap(colormap) if isinstance(colormap, str) else colormap
-    scale = [[float(position), to_hex(cmap(position), keep_alpha=False)] for position in np.linspace(0.0, 1.0, samples)]
+    lower = upper = 0.0
+    num_edge_entries = 0
+    if neutral_range is not None:
+        lower, upper = max(0.0, neutral_range[0]), min(1.0, neutral_range[1])
+        if lower > upper:
+            neutral_range = None
+        else:
+            num_edge_entries = 2 * (0.0 < lower < 1.0) + 2 * (0.0 < upper < 1.0)
+    num_samples = samples - num_edge_entries
+    if num_samples < 2:
+        raise ValueError("A Plotly colorscale requires at least two samples.")
+    scale = [
+        [float(position), to_hex(cmap(position), keep_alpha=False)] for position in np.linspace(0.0, 1.0, num_samples)
+    ]
     if neutral_range is None:
-        return scale
-    lower, upper = max(0.0, neutral_range[0]), min(1.0, neutral_range[1])
-    if lower > upper:
         return scale
     neutral = to_hex(neutral_color, keep_alpha=False)
     scale = [[position, neutral if lower <= position <= upper else color] for position, color in scale]
