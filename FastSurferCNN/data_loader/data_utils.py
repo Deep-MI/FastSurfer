@@ -1279,36 +1279,48 @@ def sagittal_coronal_remap_lookup(x: int) -> int:
 
 
 def infer_mapping_from_lut(
-        num_classes_full: int,
+        num_classes: int,
         lut: str | pd.DataFrame
 ) -> np.ndarray:
     """
-    Guess the mapping from a lookup table.
+    Infer from a lookup table which sagittal class predicts each class of the full label space.
+
+    The sagittal view does not distinguish the hemispheres: a "Left-" label is predicted by its "Right-" counterpart
+    and a "ctx-rh-" label by its "ctx-lh-" counterpart, see get_labels_from_lut and unify_lateralized_labels.
 
     Parameters
     ----------
-    num_classes_full : int
-        Number of classes.
-    lut : Union[str, pd.DataFrame]
+    num_classes : int
+        Number of sagittal classes, must be the number of sagittal labels in the lookup table.
+    lut : str, pd.DataFrame
         Look-up table listing class labels.
 
     Returns
     -------
     np.ndarray
-        List of indexes for.
+        For each class of the full label space, the index of the sagittal class that predicts it.
+
+    Raises
+    ------
+    ValueError
+        If the number of sagittal classes does not match the lookup table, or a label has no sagittal class.
     """
-    labels, labels_sag = unify_lateralized_labels(lut)
-    idx_list = np.ndarray(shape=(num_classes_full,), dtype=np.int16)
-    for idx in range(len(labels)):
-        idx_in_sag = np.where(labels_sag == labels[idx])[0]
-        if idx_in_sag.size == 0:  # Empty not subcortical
-            idx_in_sag = np.where(labels_sag == (labels[idx] - 1000))[0]
-
+    labels, labels_sag = get_labels_from_lut(lut)
+    if len(labels_sag) != num_classes:
+        raise ValueError(
+            f"The lookup table lists {len(labels_sag)} sagittal classes, but {num_classes} were expected."
+        )
+    left_to_right = unify_lateralized_labels(lut)
+    idx_list = np.zeros((len(labels),), dtype=np.int16)
+    for idx, lab in enumerate(labels):
+        idx_in_sag = np.where(labels_sag == lab)[0]
+        if idx_in_sag.size == 0:  # ctx-rh label, predicted by the ctx-lh label
+            idx_in_sag = np.where(labels_sag == (lab - 1000))[0]
+        if idx_in_sag.size == 0:  # Left- label, predicted by the Right- label
+            idx_in_sag = np.where(labels_sag == left_to_right.get(lab, -1))[0]
         if idx_in_sag.size == 0:
-            current_label_sag = sagittal_coronal_remap_lookup(labels[idx])
-            idx_in_sag = np.where(labels_sag == current_label_sag)[0]
-
-        idx_list[idx] = idx_in_sag
+            raise ValueError(f"The label {lab} of the lookup table has no corresponding sagittal class.")
+        idx_list[idx] = idx_in_sag[0]
     return idx_list
 
 
