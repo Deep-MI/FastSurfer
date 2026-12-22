@@ -1245,39 +1245,6 @@ def map_aparc_aseg2label(
     return mapped_aseg, mapped_aseg_sag
 
 
-def sagittal_coronal_remap_lookup(x: int) -> int:
-    """
-    Convert left labels to corresponding right labels for aseg with dictionary mapping.
-
-    Parameters
-    ----------
-    x : int
-        Label to look up.
-
-    Returns
-    -------
-    np.ndarray
-        Mapped label.
-    """
-    return {
-        2: 41,
-        3: 42,
-        4: 43,
-        5: 44,
-        7: 46,
-        8: 47,
-        10: 49,
-        11: 50,
-        12: 51,
-        13: 52,
-        17: 53,
-        18: 54,
-        26: 58,
-        28: 60,
-        31: 63,
-    }[x]
-
-
 def infer_mapping_from_lut(
         num_classes: int,
         lut: str | pd.DataFrame
