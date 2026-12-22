@@ -144,7 +144,7 @@ class CerebNetDataset:
             datasets["subject"].append(sub_name.encode("ascii", "ignore"))
 
             end = time.time() - start
-            logger.info("Number of Cerebellum classes", len(np.unique(in_data["label"])))
+            logger.info("Number of Cerebellum classes: %d", len(np.unique(in_data["label"])))
             logger.info(
                 f"Volume: {idx + 1} Finished Data Reading and Appending in {end:.3f} seconds."
             )
