@@ -359,7 +359,9 @@ def replace_labels(img_labels, img_lut, surf_lut):
     img_ids = imglut[:,0]
     img_names = np.loadtxt(img_lut, usecols=(1), dtype="str")
     assert (np.all(img_names == surf_names)), "Label names in the LUTs do not agree!"
-    lut = np.zeros((img_labels.max()+1,), dtype = img_labels.dtype)
+    # large enough for the ids of both, the image does not have to contain all labels of the LUT
+    max_id = max(int(img_labels.max()), int(img_ids.max()))
+    lut = np.zeros((max_id+1,), dtype = img_labels.dtype)
     lut[img_ids] = surf_ids
     surf_labels = lut[img_labels]
     return surf_labels, surf_ctab, surf_names
