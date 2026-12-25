@@ -74,9 +74,9 @@ def filling_unknown_labels(segmap, unknown_mask, candidate_lbls):
     For each unknown voxel in unknown_mask, find and fill it with a candidate.
     """
     h, w, d = segmap.shape
-    blur_vals = np.ndarray((h, w, d, 0), dtype=np.float)
+    blur_vals = np.ndarray((h, w, d, 0), dtype=float)
     for lbl in candidate_lbls:
-        seg_blur = ndimage.distance_transform_edt(segmap != lbl).astype(np.int)
+        seg_blur = ndimage.distance_transform_edt(segmap != lbl).astype(int)
         blur_vals = np.append(blur_vals, np.expand_dims(seg_blur, axis=3), axis=3)
 
     img_unknown_boundary = np.argmin(blur_vals, axis=3)
@@ -337,8 +337,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--manual_cereb",
         help="dzne_manual labels for cerebellum sub-regions",
-        default=False,
-        type=bool,
+        action="store_true",
     )
 
     args = parser.parse_args()
