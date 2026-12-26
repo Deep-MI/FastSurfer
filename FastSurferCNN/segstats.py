@@ -843,6 +843,8 @@ def main(args: argparse.Namespace) -> Literal[0] | str:
             "normfile": normfile,
             "lut": lut_file,
             "volume_precision": getattr(args, "volume_precision", "1"),
+            "norm_name": getattr(args, "norm_name", "norm"),
+            "norm_unit": getattr(args, "norm_unit", "MR"),
         }
     # ------
     # finished manager io here
