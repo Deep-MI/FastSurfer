@@ -39,7 +39,7 @@ def locating_unknowns(gm_binary, wm_mask):
     Find labels with missing labels, i.e. find holes.
     """
     selem = ndimage.generate_binary_structure(3, 3)
-    wm_binary = np.array(wm_mask, dtype=np.bool)
+    wm_binary = np.array(wm_mask, dtype=bool)
     # gm_binary = (segmap != 0) ^ wm_binary
     wm_boundary = dilation(wm_binary, selem) ^ wm_binary
     gm_boundary = dilation(gm_binary, selem) ^ gm_binary
@@ -94,11 +94,11 @@ def cereb_subseg_lateral_mask(cereb_subseg):
     left_gm_idxs = np.array([1, 3, 5, 8, 11, 14, 17, 20, 23, 26])
     right_gm_idxs = np.array([2, 4, 7, 10, 13, 16, 19, 22, 25, 28])
 
-    left_mask = np.ones_like(cereb_subseg, dtype=np.bool)
+    left_mask = np.ones_like(cereb_subseg, dtype=bool)
     for idx in left_gm_idxs:
         left_mask = np.logical_and(left_mask, cereb_subseg == idx)
 
-    right_mask = np.ones_like(cereb_subseg, dtype=np.bool)
+    right_mask = np.ones_like(cereb_subseg, dtype=bool)
     for idx in right_gm_idxs:
         right_mask = np.logical_and(right_mask, cereb_subseg == idx)
 
@@ -114,7 +114,7 @@ def sphere(radius):
     x, y, z = np.indices(shape)
     mask = (x - radius) ** 2 + (y - radius) ** 2 + (z - radius) ** 2 <= radius**2
     struct[mask] = 1
-    return struct.astype(np.bool)
+    return struct.astype(bool)
 
 
 def add_cereb_wm(cereb_subseg, aseg, manual_cereb):
