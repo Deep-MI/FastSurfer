@@ -208,8 +208,8 @@ def read_transform_file(path: Path) -> AffineMatrix4x4:
 
 def mask_in_array(
         arr: np.ndarray[ShapeType, np.dtype[np.integer]],
-        items: "npt.ArrayLike",
         /,
+        items: "npt.ArrayLike",
         max_index: np.unsignedinteger | None = None,
 ) -> np.ndarray[ShapeType, np.dtype[np.bool_]]:
     """

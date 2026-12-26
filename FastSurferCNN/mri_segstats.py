@@ -49,6 +49,7 @@ from FastSurferCNN.segstats import (
     empty,
     main,
 )
+from FastSurferCNN.utils.parallel import set_num_threads
 
 _T = TypeVar("_T")
 
@@ -197,9 +198,9 @@ def make_arguments() -> argparse.ArgumentParser:
             measure_data = read_measure_file(cachefile)
 
             def update_key(measure: tuple[bool, str]) -> tuple[bool, str]:
-                is_imported, measure_string = measure
-                measure_key, _, _ = measure_string.partition("(")
-                return measure_key in measure_data.keys(), measure_string
+                _is_imported, measure_string = measure
+                # a measure with parameters, e.g. the file of --brainmask, is not in measure_data and gets computed
+                return measure_string in measure_data.keys(), measure_string
 
             # for each measure to be computed, replace it with the value in
             # brainvol.stats, if available
@@ -538,6 +539,13 @@ def make_arguments() -> argparse.ArgumentParser:
         dest="norm_unit",
         default="",
         help="unit of the intensity image"
+    )
+    parser.add_argument(
+        "--threads",
+        type=set_num_threads,
+        metavar="N",
+        dest="threads",
+        help="Number of threads to use (default: all available threads). This is not an option of mri_segstats.",
     )
     parser.add_argument(
         "--no_legacy",

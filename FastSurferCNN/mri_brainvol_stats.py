@@ -23,7 +23,7 @@ from pathlib import Path
 from FastSurferCNN.mri_segstats import print_and_exit
 from FastSurferCNN.segstats import HelpFormatter, main
 
-DEFAULT_MEASURES_STRINGS = [
+DEFAULT_MEASURES = [
    (False, "BrainSeg"),
    (False, "BrainSegNotVent"),
    (False, "SupraTentorial"),
@@ -41,7 +41,6 @@ DEFAULT_MEASURES_STRINGS = [
    (False, "BrainSegNotVentSurf"),
    (False, "VentricleChoroidVol"),
 ]
-DEFAULT_MEASURES = list((False, m) for m in DEFAULT_MEASURES_STRINGS)
 
 USAGE = "python mri_brainvol_stats.py -s <subject>"
 HELPTEXT = """
