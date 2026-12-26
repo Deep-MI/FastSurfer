@@ -386,6 +386,8 @@ def write_annot(
     append : Union[None, str]
         String to append to colour name. Defaults to "".
     """
+    if append is None:
+        append = ""
     # colortab_name="colortable_BA.txt"
     col_ids, col_names, col_colors = read_colortable(colortab_name)
     offset = 0
