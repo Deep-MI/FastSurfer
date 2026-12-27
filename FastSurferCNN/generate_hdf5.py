@@ -12,19 +12,24 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import glob
+"""Build multi-resolution FastSurferCNN training HDF5 files from subject volumes."""
 
-# IMPORTS
+import glob
+import multiprocessing as mp
 import time
-from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import dataclass
 from os.path import join
 from pathlib import Path
+from typing import Any
 
 import h5py
 import nibabel as nib
 import numpy as np
 from numpy import typing as npt
 
+from FastSurferCNN.data_loader.conform import is_conform
 from FastSurferCNN.data_loader.data_utils import (
     create_weight_mask,
     filter_blank_slices_thick,
@@ -40,6 +45,136 @@ from FastSurferCNN.utils import logging
 from FastSurferCNN.utils.parser_defaults import FASTSURFER_ROOT
 
 LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class SubjectSliceBatch:
+    """Processed slices for one subject, ready to append to an HDF5 size group."""
+
+    size: int
+    orig: npt.NDArray[np.uint8]
+    aseg: npt.NDArray[np.uint8]
+    weight: npt.NDArray[np.floating]
+    zoom: tuple[float, float]
+    subject: bytes
+    num_slices: int
+
+
+def _check_same_grid(
+    img1: nib.analyze.SpatialImage,
+    img2: nib.analyze.SpatialImage,
+    name1: str,
+    name2: str,
+) -> None:
+    """
+    Require two images to share the same voxel grid.
+
+    Parameters
+    ----------
+    img1, img2 : nib.analyze.SpatialImage
+        Images to compare.
+    name1, name2 : str
+        Names used in the error message.
+
+    Raises
+    ------
+    ValueError
+        If shape or affine differ.
+    """
+    if img1.shape != img2.shape or not np.allclose(img1.affine, img2.affine):
+        raise ValueError(
+            f"{name1} and {name2} must share the same shape and affine, "
+            f"got shapes {tuple(img1.shape)} vs {tuple(img2.shape)}."
+        )
+
+
+def _require_conformed_intensity(img: nib.analyze.SpatialImage, path: str) -> None:
+    """
+    Require an intensity image suitable for FastSurferCNN HDF5 export.
+
+    Checks uint8 storage without silent cast/wrap. Voxel size and image size are not
+    forced to 1 mm or 256^3 so multi-resolution datasets stay supported.
+
+    Parameters
+    ----------
+    img : nib.analyze.SpatialImage
+        Intensity volume.
+    path : str
+        Path used in error messages.
+
+    Raises
+    ------
+    ValueError
+        If the image fails the intensity conformance checks.
+    """
+    if not is_conform(
+        img,
+        vox_size=None,
+        img_size=None,
+        dtype=np.uint8,
+        orientation=None,
+        verbose=True,
+    ):
+        raise ValueError(
+            f"Intensity image '{path}' is not uint8 (unscaled). "
+            "Conforming the volume before HDF5 generation is required; "
+            "values are not cast or scaled here."
+        )
+
+
+def _require_integer_seg(img: nib.analyze.SpatialImage, path: str) -> None:
+    """
+    Require a segmentation volume with an integer dtype.
+
+    Parameters
+    ----------
+    img : nib.analyze.SpatialImage
+        Segmentation volume.
+    path : str
+        Path used in error messages.
+
+    Raises
+    ------
+    ValueError
+        If the segmentation is not an unscaled integer image.
+    """
+    if not is_conform(
+        img,
+        vox_size=None,
+        img_size=None,
+        dtype=np.integer,
+        orientation=None,
+        verbose=True,
+    ):
+        raise ValueError(
+            f"Segmentation '{path}' must be an unscaled integer volume."
+        )
+
+
+def _process_subject_worker(
+    state: Mapping[str, Any],
+    subject_path: str,
+    blank_slice_thresh: int,
+) -> SubjectSliceBatch:
+    """
+    Process one subject in a worker process.
+
+    Parameters
+    ----------
+    state : Mapping[str, Any]
+        Picklable fields needed to build an H5pyDataset-like processor.
+    subject_path : str
+        Subject directory.
+    blank_slice_thresh : int
+        Blank-slice filter threshold.
+
+    Returns
+    -------
+    SubjectSliceBatch
+        Slice arrays for HDF5 append.
+    """
+    processor = H5pyDataset.from_worker_state(state)
+    return processor.prepare_subject(subject_path, blank_slice_thresh)
 
 
 class H5pyDataset:
@@ -168,13 +303,87 @@ class H5pyDataset:
 
         self.data_set_size = len(self.subject_dirs)
 
+    def worker_state(self) -> dict[str, Any]:
+        """
+        Return picklable state for process-pool workers.
+
+        Returns
+        -------
+        dict[str, Any]
+            Fields required by :meth:`from_worker_state`.
+        """
+        return {
+            "dataset_name": self.dataset_name,
+            "data_path": self.data_path,
+            "thickness": self.slice_thickness,
+            "image_name": self.orig_name,
+            "gt_name": self.aparc_name,
+            "gt_nocc": self.aparc_nocc,
+            "processing": self.processing,
+            "plane": self.plane,
+            "sizes": self.available_sizes,
+            "max_weight": self.max_weight,
+            "edge_weight": self.edge_weight,
+            "hires_weight": self.hires_weight,
+            "gradient": self.gradient,
+            "gm_mask": self.gm_mask,
+            "lut": self.lut,
+            "labels": self.labels,
+            "labels_sag": self.labels_sag,
+            "lateralization": self.lateralization,
+            "subject_dirs": [],
+            "csv_file": None,
+            "pattern": "*",
+        }
+
+    @classmethod
+    def from_worker_state(cls, state: Mapping[str, Any]) -> "H5pyDataset":
+        """
+        Reconstruct a dataset helper inside a worker process.
+
+        Parameters
+        ----------
+        state : Mapping[str, Any]
+            State from :meth:`worker_state`.
+
+        Returns
+        -------
+        H5pyDataset
+            Dataset helper with precomputed LUT fields.
+        """
+        # Avoid re-reading the LUT file in every worker: inject precomputed tables.
+        obj = object.__new__(cls)
+        obj.dataset_name = state["dataset_name"]
+        obj.data_path = state["data_path"]
+        obj.slice_thickness = state["thickness"]
+        obj.orig_name = state["image_name"]
+        obj.aparc_name = state["gt_name"]
+        obj.aparc_nocc = state["gt_nocc"]
+        obj.processing = state["processing"]
+        obj.plane = state["plane"]
+        obj.available_sizes = state["sizes"]
+        obj.max_weight = state["max_weight"]
+        obj.edge_weight = state["edge_weight"]
+        obj.hires_weight = state["hires_weight"]
+        obj.gradient = state["gradient"]
+        obj.gm_mask = state["gm_mask"]
+        obj.lut = state["lut"]
+        obj.labels = state["labels"]
+        obj.labels_sag = state["labels_sag"]
+        obj.lateralization = state["lateralization"]
+        obj.subject_dirs = []
+        obj.data_set_size = 0
+        return obj
+
     def _load_volumes(
         self, subject_path: str
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, tuple]:
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, tuple]:
         """
         Load the given image and segmentation and gets the zoom values.
 
-        Checks if an aseg-nocc file is set and loads it instead
+        Validates intensity dtype (uint8), integer labels, and a shared image/label grid.
+        Does not silently cast, scale, or conform volumes. Non-cubic volumes are padded
+        to a cube with nearest-neighbor semantics for labels (zero fill, no interpolation).
 
         Parameters
         ----------
@@ -187,63 +396,88 @@ class H5pyDataset:
             Original image.
         ndarray
             Segmentation ground truth.
-        ndarray
+        ndarray or None
             Segmentation ground truth without corpus callosum.
         tuple
             Zoom values.
+
+        Raises
+        ------
+        ValueError
+            If validation fails.
         """
-        # Load the orig and extract voxel spacing information (x, y, and z dim)
+        orig_path = join(subject_path, self.orig_name)
+        aseg_path = join(subject_path, self.aparc_name)
         LOGGER.info(
             f"Processing intensity image {self.orig_name} and ground truth segmentation {self.aparc_name}"
         )
-        orig = nib.load(join(subject_path, self.orig_name))
-        # Load the segmentation ground truth
-        aseg = np.asarray(
-            nib.load(join(subject_path, self.aparc_name)).get_fdata(), dtype=np.int16
-        )
+        orig_img = nib.load(orig_path)
+        aseg_img = nib.load(aseg_path)
 
-        zoom = orig.header.get_zooms()
-        orig = np.asarray(orig.get_fdata(), dtype=np.uint8)
+        _require_conformed_intensity(orig_img, orig_path)
+        _require_integer_seg(aseg_img, aseg_path)
+        _check_same_grid(orig_img, aseg_img, "intensity image", "ground truth segmentation")
 
+        zoom = tuple(float(v) for v in orig_img.header.get_zooms()[:3])
+        orig = np.asanyarray(orig_img.dataobj, dtype=np.uint8)
+        aseg = np.asanyarray(aseg_img.dataobj, dtype=np.int16)
+
+        aseg_nocc = None
         if self.aparc_nocc is not None:
-            aseg_nocc = nib.load(join(subject_path, self.aparc_nocc))
-            aseg_nocc = np.asarray(aseg_nocc.get_fdata(), dtype=np.int16)
-        else:
-            aseg_nocc = None
+            nocc_path = join(subject_path, self.aparc_nocc)
+            aseg_nocc_img = nib.load(nocc_path)
+            _require_integer_seg(aseg_nocc_img, nocc_path)
+            _check_same_grid(
+                orig_img, aseg_nocc_img, "intensity image", "aseg without corpus callosum"
+            )
+            aseg_nocc = np.asanyarray(aseg_nocc_img.dataobj, dtype=np.int16)
+
+        if orig.ndim != 3:
+            raise ValueError(f"Expected a 3D intensity volume, got shape {orig.shape}.")
+        if not (orig.shape[0] == orig.shape[1] == orig.shape[2]):
+            max_out = int(max(orig.shape))
+            LOGGER.warning(
+                f"Non-cubic volume {orig.shape} for subject '{subject_path}': "
+                f"padding to {max_out}^3 so slices share one size-group shape."
+            )
+            orig = self._pad_image(orig, max_out)
+            aseg = self._pad_image(aseg, max_out)
+            if aseg_nocc is not None:
+                aseg_nocc = self._pad_image(aseg_nocc, max_out)
 
         return orig, aseg, aseg_nocc, zoom
 
     def transform(
-        self, plane: str, imgs: npt.NDArray, zoom: npt.NDArray
-    ) -> tuple[npt.NDArray, npt.NDArray]:
+        self, imgs: Sequence[npt.NDArray], zoom: Sequence[float]
+    ) -> tuple[list[npt.NDArray], npt.NDArray]:
         """
         Transform the image and zoom along the given axis.
 
         Parameters
         ----------
-        plane : str
-            Plane (sagittal, axial, ).
-        imgs : npt.NDArray
-            Input image.
-        zoom : npt.NDArray
+        imgs : Sequence[npt.NDArray]
+            Input images (intensity, labels, weights).
+        zoom : Sequence[float]
             Zoom factors.
 
         Returns
         -------
-        npt.NDArray
-            Transformed image.
+        list[npt.NDArray]
+            Transformed images.
         npt.NDArray
             Transformed zoom factors.
         """
+        imgs = list(imgs)
+        zooms: npt.NDArray
         for i in range(len(imgs)):
             if self.plane == "sagittal":
                 imgs[i] = transform_sagittal(imgs[i])
-                zooms = zoom[::-1][:2]
+                zooms = np.asarray(zoom[::-1][:2])
             elif self.plane == "axial":
                 imgs[i] = transform_axial(imgs[i])
-                zooms = zoom[1:]
+                zooms = np.asarray(zoom[1:])
             else:
-                zooms = zoom[:2]
+                zooms = np.asarray(zoom[:2])
         return imgs, zooms
 
     def _pad_image(self, img: npt.NDArray, max_out: int) -> np.ndarray:
@@ -269,7 +503,167 @@ class H5pyDataset:
         padded_img[0:h, 0:w, 0:d] = img
         return padded_img
 
-    def create_hdf5_dataset(self, blt: int):
+    def prepare_subject(self, subject_path: str, blt: int) -> SubjectSliceBatch:
+        """
+        Load, validate, and convert one subject into HDF5 slice arrays.
+
+        Parameters
+        ----------
+        subject_path : str
+            Subject directory.
+        blt : int
+            Blank slice threshold.
+
+        Returns
+        -------
+        SubjectSliceBatch
+            Arrays for one size group append.
+        """
+        orig, aseg, aseg_nocc, zoom = self._load_volumes(subject_path)
+        size = int(orig.shape[0])
+
+        mapped_aseg, mapped_aseg_sag = map_aparc_aseg2label(
+            aseg,
+            self.labels,
+            self.labels_sag,
+            self.lateralization,
+            aseg_nocc,
+            processing=self.processing,
+        )
+
+        if self.plane == "sagittal":
+            mapped_aseg = mapped_aseg_sag
+            weights = create_weight_mask(
+                mapped_aseg,
+                max_weight=self.max_weight,
+                ctx_thresh=19,
+                max_edge_weight=self.edge_weight,
+                max_hires_weight=self.hires_weight,
+                cortex_mask=self.gm_mask,
+                gradient=self.gradient,
+            )
+        else:
+            weights = create_weight_mask(
+                mapped_aseg,
+                max_weight=self.max_weight,
+                ctx_thresh=33,
+                max_edge_weight=self.edge_weight,
+                max_hires_weight=self.hires_weight,
+                cortex_mask=self.gm_mask,
+                gradient=self.gradient,
+            )
+
+        LOGGER.info(
+            f"Created weights with max_w {self.max_weight}, gradient {self.gradient}, "
+            f"edge_w {self.edge_weight}, hires_w {self.hires_weight}, gm_mask {self.gm_mask}"
+        )
+
+        [orig, mapped_aseg, weights], zoom = self.transform(
+            [orig, mapped_aseg, weights], zoom
+        )
+
+        orig_thick = get_thick_slices(orig, self.slice_thickness)
+        orig, mapped_aseg, weights = filter_blank_slices_thick(
+            orig_thick, mapped_aseg, weights, threshold=blt
+        )
+
+        num_batch = orig.shape[2]
+        if num_batch == 0:
+            raise ValueError(
+                f"Subject '{subject_path}' has no slices left after blank-slice filtering "
+                f"(threshold={blt})."
+            )
+
+        orig = np.transpose(orig, (2, 0, 1, 3))
+        mapped_aseg = np.transpose(mapped_aseg, (2, 0, 1))
+        weights = np.transpose(weights, (2, 0, 1))
+        zoom_xy = (float(zoom[0]), float(zoom[1]))
+
+        sub_name = subject_path.rstrip("/").split("/")[-1]
+        return SubjectSliceBatch(
+            size=size,
+            orig=np.asarray(orig, dtype=np.uint8),
+            aseg=np.asarray(mapped_aseg, dtype=np.uint8),
+            weight=np.asarray(weights, dtype=float),
+            zoom=zoom_xy,
+            subject=sub_name.encode("ascii", "ignore"),
+            num_slices=int(num_batch),
+        )
+
+    @staticmethod
+    def _append_batch(hf: h5py.File, batch: SubjectSliceBatch) -> None:
+        """
+        Append one subject's slices to resizable HDF5 datasets.
+
+        Parameters
+        ----------
+        hf : h5py.File
+            Open HDF5 file.
+        batch : SubjectSliceBatch
+            Subject payload.
+        """
+        key = f"{batch.size}"
+        n = batch.num_slices
+        zoom_rows = np.asarray((batch.zoom,) * n, dtype=float)
+
+        if key not in hf:
+            group = hf.create_group(key)
+            group.create_dataset(
+                "orig_dataset",
+                data=batch.orig,
+                maxshape=(None, *batch.orig.shape[1:]),
+                chunks=True,
+                dtype=np.uint8,
+            )
+            group.create_dataset(
+                "aseg_dataset",
+                data=batch.aseg,
+                maxshape=(None, *batch.aseg.shape[1:]),
+                chunks=True,
+                dtype=np.uint8,
+            )
+            group.create_dataset(
+                "weight_dataset",
+                data=batch.weight,
+                maxshape=(None, *batch.weight.shape[1:]),
+                chunks=True,
+                dtype=float,
+            )
+            group.create_dataset(
+                "zoom_dataset",
+                data=zoom_rows,
+                maxshape=(None, 2),
+                chunks=True,
+                dtype=float,
+            )
+            dt = h5py.special_dtype(vlen=str)
+            group.create_dataset(
+                "subject",
+                data=[batch.subject],
+                maxshape=(None,),
+                chunks=True,
+                dtype=dt,
+            )
+            return
+
+        group = hf[key]
+        for name, data in (
+            ("orig_dataset", batch.orig),
+            ("aseg_dataset", batch.aseg),
+            ("weight_dataset", batch.weight),
+            ("zoom_dataset", zoom_rows),
+        ):
+            dset = group[name]
+            old = dset.shape[0]
+            dset.resize(old + data.shape[0], axis=0)
+            dset[old:] = data
+
+        subj = group["subject"]
+        old = subj.shape[0]
+        subj.resize(old + 1, axis=0)
+        subj[old] = batch.subject
+
+    def create_hdf5_dataset(self, blt: int, threads: int = 1):
         """
         Create a hdf5 dataset.
 
@@ -277,102 +671,93 @@ class H5pyDataset:
         ----------
         blt : int
             Blank slice threshold.
+        threads : int, default=1
+            Number of worker processes for subject processing. ``1`` runs serially.
         """
-        data_per_size = defaultdict(lambda: defaultdict(list))
         start_d = time.time()
-
-        for idx, current_subject in enumerate(self.subject_dirs):
-            try:
-                # start = time.time()
-
-                LOGGER.info(
-                    f"Volume Nr: {idx + 1} Processing MRI Data from {current_subject}/{self.orig_name}"
-                )
-
-                orig, aseg, aseg_nocc, zoom = self._load_volumes(current_subject)
-                size, _, _ = orig.shape
-
-                mapped_aseg, mapped_aseg_sag = map_aparc_aseg2label(
-                    aseg,
-                    self.labels,
-                    self.labels_sag,
-                    self.lateralization,
-                    aseg_nocc,
-                    processing=self.processing,
-                )
-
-                if self.plane == "sagittal":
-                    mapped_aseg = mapped_aseg_sag
-                    weights = create_weight_mask(
-                        mapped_aseg,
-                        max_weight=self.max_weight,
-                        ctx_thresh=19,
-                        max_edge_weight=self.edge_weight,
-                        max_hires_weight=self.hires_weight,
-                        cortex_mask=self.gm_mask,
-                        gradient=self.gradient,
-                    )
-
-                else:
-                    weights = create_weight_mask(
-                        mapped_aseg,
-                        max_weight=self.max_weight,
-                        ctx_thresh=33,
-                        max_edge_weight=self.edge_weight,
-                        max_hires_weight=self.hires_weight,
-                        cortex_mask=self.gm_mask,
-                        gradient=self.gradient,
-                    )
-
-                print(
-                    f"Created weights with max_w {self.max_weight}, gradient {self.gradient},"
-                    f" edge_w {self.edge_weight}, hires_w {self.hires_weight}, gm_mask {self.gm_mask}"
-                )
-
-                # transform volumes to correct shape
-                [orig, mapped_aseg, weights], zoom = self.transform(
-                    [orig, mapped_aseg, weights], zoom
-                )
-
-                # Create Thick Slices, filter out blanks
-                orig_thick = get_thick_slices(orig, self.slice_thickness)
-
-                orig, mapped_aseg, weights = filter_blank_slices_thick(
-                    orig_thick, mapped_aseg, weights, threshold=blt
-                )
-
-                num_batch = orig.shape[2]
-                orig = np.transpose(orig, (2, 0, 1, 3))
-                mapped_aseg = np.transpose(mapped_aseg, (2, 0, 1))
-                weights = np.transpose(weights, (2, 0, 1))
-
-                data_per_size[f"{size}"]["orig"].extend(orig)
-                data_per_size[f"{size}"]["aseg"].extend(mapped_aseg)
-                data_per_size[f"{size}"]["weight"].extend(weights)
-                data_per_size[f"{size}"]["zoom"].extend((zoom,) * num_batch)
-                sub_name = current_subject.split("/")[-1]
-                data_per_size[f"{size}"]["subject"].append(
-                    sub_name.encode("ascii", "ignore")
-                )
-
-            except Exception as e:
-                LOGGER.info(f"Volume: {idx} Failed Reading Data. Error: {e}")
-                continue
-
-        for key, data_dict in data_per_size.items():
-            data_per_size[key]["orig"] = np.asarray(data_dict["orig"], dtype=np.uint8)
-            data_per_size[key]["aseg"] = np.asarray(data_dict["aseg"], dtype=np.uint8)
-            data_per_size[key]["weight"] = np.asarray(data_dict["weight"], dtype=float)
+        failed: list[tuple[int, str, str]] = []
+        written_subjects = 0
+        threads = max(1, int(threads))
 
         with h5py.File(self.dataset_name, "w") as hf:
-            dt = h5py.special_dtype(vlen=str)
-            for key, data_dict in data_per_size.items():
-                group = hf.create_group(f"{key}")
-                group.create_dataset("orig_dataset", data=data_dict["orig"])
-                group.create_dataset("aseg_dataset", data=data_dict["aseg"])
-                group.create_dataset("weight_dataset", data=data_dict["weight"])
-                group.create_dataset("zoom_dataset", data=data_dict["zoom"])
-                group.create_dataset("subject", data=data_dict["subject"], dtype=dt)
+            if threads == 1:
+                for idx, current_subject in enumerate(self.subject_dirs):
+                    LOGGER.info(
+                        f"Volume Nr: {idx + 1} Processing MRI Data from {current_subject}/{self.orig_name}"
+                    )
+                    try:
+                        batch = self.prepare_subject(current_subject, blt)
+                        self._append_batch(hf, batch)
+                        written_subjects += 1
+                    except Exception as e:
+                        failed.append((idx, current_subject, f"{type(e).__name__}: {e}"))
+                        LOGGER.error(
+                            f"Volume Nr: {idx + 1} subject '{current_subject}' failed and was skipped. "
+                            f"Error: {type(e).__name__}: {e}",
+                            exc_info=True,
+                        )
+            else:
+                state = self.worker_state()
+                futures = {}
+                # spawn avoids fork-after-threads issues when called from a threaded host.
+                with ProcessPoolExecutor(
+                    max_workers=threads, mp_context=mp.get_context("spawn")
+                ) as pool:
+                    for idx, current_subject in enumerate(self.subject_dirs):
+                        LOGGER.info(
+                            f"Volume Nr: {idx + 1} Scheduling MRI Data from {current_subject}/{self.orig_name}"
+                        )
+                        fut = pool.submit(
+                            _process_subject_worker, state, current_subject, blt
+                        )
+                        futures[fut] = (idx, current_subject)
+
+                    pending: dict[int, SubjectSliceBatch | BaseException] = {}
+                    next_idx = 0
+                    for fut in as_completed(futures):
+                        idx, current_subject = futures[fut]
+                        try:
+                            pending[idx] = fut.result()
+                        except Exception as e:
+                            pending[idx] = e
+
+                        while next_idx in pending:
+                            result = pending.pop(next_idx)
+                            subject_path = self.subject_dirs[next_idx]
+                            if isinstance(result, BaseException):
+                                failed.append(
+                                    (
+                                        next_idx,
+                                        subject_path,
+                                        f"{type(result).__name__}: {result}",
+                                    )
+                                )
+                                LOGGER.error(
+                                    f"Volume Nr: {next_idx + 1} subject '{subject_path}' failed and was skipped. "
+                                    f"Error: {type(result).__name__}: {result}",
+                                    exc_info=result,
+                                )
+                            else:
+                                self._append_batch(hf, result)
+                                written_subjects += 1
+                            next_idx += 1
+
+        if failed:
+            summary = "; ".join(
+                f"#{idx + 1} '{path}': {err}" for idx, path, err in failed
+            )
+            LOGGER.error(
+                f"Skipped {len(failed)} of {self.data_set_size} subjects while writing "
+                f"{self.dataset_name}: {summary}"
+            )
+            LOGGER.warning(
+                f"HDF5 write finished with {written_subjects} successful subject(s) and "
+                f"{len(failed)} failure(s)."
+            )
+        else:
+            LOGGER.info(
+                f"Processed all {written_subjects} subject(s) without failures."
+            )
 
         end_d = time.time() - start_d
         LOGGER.info(
@@ -510,6 +895,13 @@ def make_parser():
         default=256,
         help="Sizes of images in the dataset. Default: 256",
     )
+    parser.add_argument(
+        "--threads",
+        type=int,
+        default=1,
+        help="Number of processes for subject processing (default: 1, serial). "
+        "Raise to parallelize independent subjects; memory use grows with the worker count.",
+    )
     return parser
 
 
@@ -536,7 +928,7 @@ def main(args):
     }
 
     dataset_generator = H5pyDataset(params=dataset_params, processing=args.processing)
-    dataset_generator.create_hdf5_dataset(args.blank_slice_thresh)
+    dataset_generator.create_hdf5_dataset(args.blank_slice_thresh, threads=args.threads)
 
 
 if __name__ == "__main__":
