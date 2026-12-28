@@ -70,7 +70,7 @@ def test_translation_fix_center(
     vox2vox_ras2strict[:3, 3] = _translation_to_fix_center(
         vox2vox_ras2strict,
         _in_shape,
-        _out_shape[ornt[:, 0]],
+        _out_shape[np.argsort(ornt[:, 0])],
         voxel_center=True,
     )
     # actual center
@@ -282,6 +282,27 @@ def test_affine_from_target_orientation_strict_uses_freesurfer_center():
 
     assert obj.target_affine[:3, 3] == approx(fs_expected)
     assert obj.target_affine[:3, 3] != approx(voxel_center_expected)
+
+
+@pytest.mark.parametrize("source_orientation", ["RAS", "PSR", "ARS", "IPR"])
+@pytest.mark.parametrize("target_orientation", ["LIA", "soft LIA", "RAS"])
+def test_affine_from_target_orientation_keeps_center_non_cubic(
+        source_orientation: StrictOrientationType,
+        target_orientation: OrientationType,
+):
+    """The center of a non-cubic image stays in place, also if the reorientation permutes all three axes."""
+    shape = np.asarray([10, 20, 30])
+    # resample 1mm to 0.5mm voxels, so soft orientations do not take the pure reorder/flip branch
+    target_shape = 2 * shape
+    source_ornt = nib.orientations.axcodes2ornt(source_orientation, ("LR", "PA", "IS"))
+    affine = nib.orientations.inv_ornt_aff(source_ornt, (1, 1, 1))
+
+    obj = Reorientation.from_target_orientation(affine, target_orientation, shape, 0.5, target_shape)
+
+    center_offset = 1 if target_orientation.startswith("soft") else 0
+    expected = affine @ np.append((shape - center_offset) / 2, 1)
+    actual = obj.target_affine @ np.append((obj.target_shape - center_offset) / 2, 1)
+    assert actual == approx(expected), "Reorientation moved the center of the image!"
 
 
 def test_Reorientation_target_shape(
