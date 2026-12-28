@@ -217,7 +217,8 @@ def _stats_numbers(path: Path) -> dict[str, list[float]]:
             parts = [p.strip() for p in line[len("# Measure") :].split(",")]
             numbers = [float(p) for p in parts if _NUMBER.match(p)]
             if parts and numbers:
-                values["measure:" + parts[0]] = numbers
+                # structure and field, as ?h.aparc.stats has several measures of the structure Cortex
+                values["measure:" + ", ".join(parts[:2])] = numbers
         elif not line.startswith("#") and line.strip():
             fields = line.split()
             numbers = [float(f) for f in fields if _NUMBER.match(f)]
