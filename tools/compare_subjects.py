@@ -212,18 +212,23 @@ _NUMBER = re.compile(r"^-?\d+(\.\d+)?([eE][-+]?\d+)?$")
 def _stats_numbers(path: Path) -> dict[str, list[float]]:
     """The numbers in a .stats file, keyed by row or measure name, without the header prose."""
     values: dict[str, list[float]] = {}
+    rows_seen: dict[str, int] = {}
     for line in path.read_text(errors="replace").splitlines():
         if line.startswith("# Measure"):
             parts = [p.strip() for p in line[len("# Measure") :].split(",")]
             numbers = [float(p) for p in parts if _NUMBER.match(p)]
             if parts and numbers:
-                values["measure:" + parts[0]] = numbers
+                # structure and field, as ?h.aparc.stats has several measures of the structure Cortex
+                values["measure:" + ", ".join(parts[:2])] = numbers
         elif not line.startswith("#") and line.strip():
             fields = line.split()
             numbers = [float(f) for f in fields if _NUMBER.match(f)]
+            name = next((f for f in fields if not _NUMBER.match(f)), fields[0])
+            # numbered, as many rows of ?h.curv.stats start with the same word
+            index = rows_seen.get(name, 0)
+            rows_seen[name] = index + 1
             if numbers:
-                name = next((f for f in fields if not _NUMBER.match(f)), fields[0])
-                values["row:" + name] = numbers
+                values[f"row:{name}#{index}"] = numbers
     return values
 
 
