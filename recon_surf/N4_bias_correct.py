@@ -576,8 +576,8 @@ def get_image_mean(image: sitk.Image, mask: sitk.Image | None = None) -> float:
     """
     img = sitk.GetArrayFromImage(image)
     if mask is not None:
-        mask = sitk.GetArrayFromImage(mask)
-        img = img[mask]
+        # sitk masks are uint8, which numpy would take as indices
+        img = img[sitk.GetArrayFromImage(mask) > 0]
     return np.mean(img).item()
 
 
@@ -687,7 +687,7 @@ def main(
             l_bf_img, l_image = 0.0, 0.0
             # rescale keeping the zero-point and the mean image intensity
 
-        itk_outvol = normalize_img(itk_image, itk_mask, (l_bf_img, m_bf_img), (l_image, m_image))
+        itk_outvol = normalize_img(itk_bfcorr_image, itk_mask, (l_bf_img, m_bf_img), (l_image, m_image))
 
         if out_dtype in ("uint8", "int8", "uint16", "int16"):
             dtype_info = np.iinfo(np.dtype(out_dtype))
