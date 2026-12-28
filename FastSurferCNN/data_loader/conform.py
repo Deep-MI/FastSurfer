@@ -1201,7 +1201,7 @@ def _translation_to_fix_center(
     in_voxcenter = (np.asarray(shape) - center_offset) / 2
     vox2vox4 = np.pad(vox2vox_o2i[:3, :3], ((0, 1), (0, 1)))
     out_voxcenter = (
-        _target_shape[io_orientation(vox2vox4.T)[:, 0].astype(np.int64)] - center_offset
+        _target_shape[io_orientation(vox2vox4)[:, 0].astype(np.int64)] - center_offset
     ) / 2
     #    voxO2ras @ voxO2voxI @ voxI_coord = voxO2ras @ voxO_coord
     # => voxO_coord = voxI2voxO @ voxI_coord = voxI2voxO_rot @ voxI_coord + voxI2voxO_trans
