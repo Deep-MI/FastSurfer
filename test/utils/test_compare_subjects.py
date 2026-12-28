@@ -14,9 +14,15 @@
 
 """Test the comparison of stats files in tools/compare_subjects.py."""
 
+import sys
+from pathlib import Path
+
 import pytest
 
-from tools.compare_subjects import compare_stats
+FASTSURFER_HOME = Path(__file__).parent.parent.parent
+sys.path.insert(0, str(FASTSURFER_HOME))  # tools is a folder of scripts, not an installed package
+
+from tools.compare_subjects import compare_stats  # noqa: E402
 
 STATS = """# Measure Cortex, NumVert, Number of Vertices, {num_vert}, unitless
 # Measure Cortex, WhiteSurfArea, White Surface Total Area, {area}, mm^2
@@ -36,6 +42,18 @@ def test_each_measure_of_a_structure_is_compared(tmp_path, changes):
     """A stats file can have several measures of one structure, a difference in any of them is reported."""
     note = compare_stats(_write(tmp_path / "a.stats"), _write(tmp_path / "b.stats", **changes))
     assert note.startswith("1 values differ")
+
+
+def test_each_row_with_the_same_first_word_is_compared(tmp_path):
+    """Rows of ?h.curv.stats share their first word, a difference in any of them is reported."""
+    rows = ["Raw Min -0.50 at vertex 12", "Raw Max 0.75 at vertex 34", "Raw Mean 0.01"]
+    reference, changed = tmp_path / "a.stats", tmp_path / "b.stats"
+    reference.write_text("\n".join(rows))
+    for i, row in enumerate(rows):
+        other = row.replace("0.", "3.")
+        changed.write_text("\n".join([*rows[:i], other, *rows[i + 1 :]]))
+        assert compare_stats(reference, changed).startswith("1 values differ"), row
+    assert compare_stats(reference, reference) == ""
 
 
 def test_identical_stats(tmp_path):
