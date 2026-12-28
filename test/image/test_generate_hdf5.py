@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import logging
-import time
+from concurrent.futures import wait as real_wait
 from pathlib import Path
+from unittest.mock import patch
 
 import h5py
 import nibabel as nib
 import numpy as np
 import pytest
 
-from FastSurferCNN.generate_hdf5 import H5pyDataset, make_parser
+from FastSurferCNN.generate_hdf5 import H5pyDataset, _check_same_grid
 from FastSurferCNN.utils.parser_defaults import FASTSURFER_ROOT
 
 LUT = FASTSURFER_ROOT / "FastSurferCNN/config/FastSurfer_ColorLUT.tsv"
@@ -120,12 +121,12 @@ def test_reject_non_uint8_intensity(tmp_path: Path, caplog: pytest.LogCaptureFix
 
     ds = H5pyDataset(_dataset_params(hdf5_path, data_dir), processing="none")
     with caplog.at_level(logging.ERROR, logger="FastSurferCNN.generate_hdf5"):
-        ds.create_hdf5_dataset(blt=10, threads=1)
+        with pytest.raises(RuntimeError, match="No subjects were written"):
+            ds.create_hdf5_dataset(blt=10, threads=1)
 
     assert any("failed and was skipped" in r.getMessage() for r in caplog.records)
     assert any("Skipped 1 of 1 subjects" in r.getMessage() for r in caplog.records)
-    with h5py.File(hdf5_path, "r") as hf:
-        assert len(hf.keys()) == 0
+    assert not hdf5_path.exists()
 
 
 def test_reject_out_of_range_intensity_as_int16(tmp_path: Path, caplog: pytest.LogCaptureFixture):
@@ -135,11 +136,11 @@ def test_reject_out_of_range_intensity_as_int16(tmp_path: Path, caplog: pytest.L
 
     ds = H5pyDataset(_dataset_params(hdf5_path, data_dir), processing="none")
     with caplog.at_level(logging.ERROR, logger="FastSurferCNN.generate_hdf5"):
-        ds.create_hdf5_dataset(blt=10, threads=1)
+        with pytest.raises(RuntimeError, match="No subjects were written"):
+            ds.create_hdf5_dataset(blt=10, threads=1)
 
     assert any("uint8" in r.getMessage() for r in caplog.records)
-    with h5py.File(hdf5_path, "r") as hf:
-        assert len(hf.keys()) == 0
+    assert not hdf5_path.exists()
 
 
 def test_reject_mismatched_shape(tmp_path: Path, caplog: pytest.LogCaptureFixture):
@@ -149,7 +150,8 @@ def test_reject_mismatched_shape(tmp_path: Path, caplog: pytest.LogCaptureFixtur
 
     ds = H5pyDataset(_dataset_params(hdf5_path, data_dir), processing="none")
     with caplog.at_level(logging.ERROR, logger="FastSurferCNN.generate_hdf5"):
-        ds.create_hdf5_dataset(blt=10, threads=1)
+        with pytest.raises(RuntimeError, match="No subjects were written"):
+            ds.create_hdf5_dataset(blt=10, threads=1)
 
     assert any("same shape and affine" in r.getMessage() for r in caplog.records)
 
@@ -163,14 +165,33 @@ def test_reject_mismatched_affine(tmp_path: Path, caplog: pytest.LogCaptureFixtu
 
     ds = H5pyDataset(_dataset_params(hdf5_path, data_dir), processing="none")
     with caplog.at_level(logging.ERROR, logger="FastSurferCNN.generate_hdf5"):
-        ds.create_hdf5_dataset(blt=10, threads=1)
+        with pytest.raises(RuntimeError, match="No subjects were written"):
+            ds.create_hdf5_dataset(blt=10, threads=1)
 
     assert any("same shape and affine" in r.getMessage() for r in caplog.records)
+    assert any("affines" in r.getMessage() for r in caplog.records)
+
+
+def test_check_same_grid_includes_affines_when_shapes_match():
+    img = nib.Nifti1Image(np.zeros((4, 4, 4), dtype=np.uint8), AFFINE_1MM)
+    other_affine = AFFINE_1MM.copy()
+    other_affine[1, 3] = -3.0
+    other = nib.Nifti1Image(np.zeros((4, 4, 4), dtype=np.uint8), other_affine)
+
+    with pytest.raises(ValueError, match=r"affines") as exc_info:
+        _check_same_grid(img, other, "intensity image", "ground truth segmentation")
+
+    msg = str(exc_info.value)
+    assert "(4, 4, 4)" in msg
+    assert "affines" in msg
+    assert "-3" in msg
 
 
 def test_non_cubic_volume_is_padded(tmp_path: Path, caplog: pytest.LogCaptureFixture):
     data_dir = tmp_path / "data"
-    _make_subject(data_dir, "sub-rect", shape=(32, 28, 30))
+    shape = (32, 28, 30)
+    intensity_value = 77
+    _make_subject(data_dir, "sub-rect", shape=shape, intensity_value=intensity_value)
     hdf5_path = tmp_path / "padded.hdf5"
 
     ds = H5pyDataset(_dataset_params(hdf5_path, data_dir), processing="none")
@@ -181,8 +202,24 @@ def test_non_cubic_volume_is_padded(tmp_path: Path, caplog: pytest.LogCaptureFix
     arrays = _read_hdf5_arrays(hdf5_path)
     assert "32" in arrays
     # After plane transform, in-plane size is the padded cube edge.
-    assert arrays["32"]["orig_dataset"].shape[1] == arrays["32"]["orig_dataset"].shape[2] == 32
-    assert arrays["32"]["aseg_dataset"].shape[1] == arrays["32"]["aseg_dataset"].shape[2] == 32
+    orig = arrays["32"]["orig_dataset"]
+    aseg = arrays["32"]["aseg_dataset"]
+    assert orig.shape[1] == orig.shape[2] == 32
+    assert aseg.shape[1] == aseg.shape[2] == 32
+
+    # Content check: unpadded region keeps the filled intensity; zero-pad fills the rest.
+    # Coronal plane leaves axes as (x, y) in-plane with z as the slice axis after transform.
+    # Verify via _pad_image semantics on the raw volume before slicing.
+    padded = ds._pad_image(
+        np.full(shape, intensity_value, dtype=np.uint8), max(shape)
+    )
+    assert padded.shape == (32, 32, 32)
+    assert np.array_equal(padded[:32, :28, :30], np.full(shape, intensity_value, dtype=np.uint8))
+    assert padded[:, 28:, :].sum() == 0
+    assert padded[:, :, 30:].sum() == 0
+    # Exported slices retain the subject intensity and include zero-filled pad.
+    assert np.any(orig == intensity_value)
+    assert np.any(orig == 0)
 
 
 def test_failed_subject_logged_loudly_with_summary(tmp_path: Path, caplog: pytest.LogCaptureFixture):
@@ -209,11 +246,25 @@ def test_failed_subject_logged_loudly_with_summary(tmp_path: Path, caplog: pytes
     assert arrays["32"]["subject"] == ["sub-ok"]
 
 
+def test_all_subjects_fail_exits_nonzero_and_removes_empty_hdf5(tmp_path: Path):
+    data_dir = tmp_path / "data"
+    _make_subject(data_dir, "sub-a", intensity_dtype=np.float32)
+    _make_subject(data_dir, "sub-b", intensity_dtype=np.float32)
+    hdf5_path = tmp_path / "empty.hdf5"
+
+    ds = H5pyDataset(_dataset_params(hdf5_path, data_dir), processing="none")
+    with pytest.raises(RuntimeError, match="No subjects were written"):
+        ds.create_hdf5_dataset(blt=10, threads=1)
+    assert not hdf5_path.exists()
+
+
 def test_parallel_matches_serial_deterministically(tmp_path: Path):
     data_dir = tmp_path / "data"
-    names = [f"sub-{i}" for i in range(4)]
-    for name in names:
-        _make_subject(data_dir, name, shape=(32, 32, 32))
+    # Distinct intensities so a slice-order bug cannot hide behind identical subjects.
+    intensities = [40, 80, 120, 200]
+    names = [f"sub-{i}" for i in range(len(intensities))]
+    for name, value in zip(names, intensities, strict=True):
+        _make_subject(data_dir, name, shape=(32, 32, 32), intensity_value=value)
 
     csv_file = tmp_path / "subjects.csv"
     csv_file.write_text("\n".join(str(data_dir / n) for n in names) + "\n")
@@ -227,19 +278,15 @@ def test_parallel_matches_serial_deterministically(tmp_path: Path):
         params["pattern"] = None
         H5pyDataset(params, processing="none").create_hdf5_dataset(blt=10, threads=threads)
 
-    t0 = time.perf_counter()
     _run(serial_path, 1)
-    serial_s = time.perf_counter() - t0
-
-    t0 = time.perf_counter()
     _run(parallel_path, 2)
-    parallel_s = time.perf_counter() - t0
 
     serial = _read_hdf5_arrays(serial_path)
     parallel = _read_hdf5_arrays(parallel_path)
     assert set(serial) == {"32"}
     assert set(serial) == set(parallel)
     assert serial["32"]["orig_dataset"].shape[0] > 0
+    assert serial["32"]["subject"] == names
     for key in serial:
         np.testing.assert_array_equal(serial[key]["orig_dataset"], parallel[key]["orig_dataset"])
         np.testing.assert_array_equal(serial[key]["aseg_dataset"], parallel[key]["aseg_dataset"])
@@ -247,36 +294,42 @@ def test_parallel_matches_serial_deterministically(tmp_path: Path):
         np.testing.assert_allclose(serial[key]["zoom_dataset"], parallel[key]["zoom_dataset"])
         assert serial[key]["subject"] == parallel[key]["subject"]
 
-    # Timing is environment-dependent; keep values available for the report without asserting speedup.
-    assert serial_s > 0 and parallel_s > 0
+    # Distinct fill values must appear in subject order; a shuffle would break mean ordering.
+    orig = serial["32"]["orig_dataset"]
+    n_slices = orig.shape[0]
+    assert n_slices % len(names) == 0
+    per = n_slices // len(names)
+    means = [float(orig[i * per : (i + 1) * per].mean()) for i in range(len(names))]
+    assert means == sorted(means)
+    assert means[0] < means[-1]
 
 
-def test_load_volumes_raises_for_float_intensity(tmp_path: Path):
+def test_parallel_bounds_in_flight_futures(tmp_path: Path):
+    """Parallel mode keeps at most ``threads`` futures in flight (finished ones are dropped)."""
     data_dir = tmp_path / "data"
-    subject = _make_subject(data_dir, "sub-float", intensity_dtype=np.float32)
-    params = _dataset_params(tmp_path / "x.hdf5", data_dir)
-    params["csv_file"] = str(tmp_path / "one.csv")
-    (tmp_path / "one.csv").write_text(str(subject) + "\n")
+    names = [f"sub-{i}" for i in range(6)]
+    for i, name in enumerate(names):
+        _make_subject(data_dir, name, shape=(32, 32, 32), intensity_value=50 + 10 * i)
+
+    csv_file = tmp_path / "subjects.csv"
+    csv_file.write_text("\n".join(str(data_dir / n) for n in names) + "\n")
+    hdf5_path = tmp_path / "bounded.hdf5"
+    params = _dataset_params(hdf5_path, data_dir)
+    params["csv_file"] = str(csv_file)
     params["pattern"] = None
     ds = H5pyDataset(params, processing="none")
-    with pytest.raises(ValueError, match="uint8"):
-        ds._load_volumes(str(subject))
 
+    threads = 2
+    observed_future_counts: list[int] = []
 
-def test_pad_image_preserves_content():
-    params = _dataset_params(Path("/tmp/unused.hdf5"), Path("/tmp"))
-    # Avoid filesystem subject discovery.
-    params["csv_file"] = None
-    params["pattern"] = "no-match-xxxxx"
-    ds = H5pyDataset(params, processing="none")
-    img = np.arange(2 * 3 * 4, dtype=np.uint8).reshape(2, 3, 4)
-    padded = ds._pad_image(img, 4)
-    assert padded.shape == (4, 4, 4)
-    assert np.array_equal(padded[:2, :3, :4], img)
-    assert padded[2:, :, :].sum() == 0
+    def tracking_wait(fs, **kwargs):
+        observed_future_counts.append(len(fs))
+        return real_wait(fs, **kwargs)
 
+    with patch("FastSurferCNN.generate_hdf5.wait", side_effect=tracking_wait):
+        ds.create_hdf5_dataset(blt=10, threads=threads)
 
-def test_parser_exposes_threads_default_serial():
-    parser = make_parser()
-    args = parser.parse_args(["--pattern", "*"])
-    assert args.threads == 1
+    assert observed_future_counts
+    assert max(observed_future_counts) <= threads
+    arrays = _read_hdf5_arrays(hdf5_path)
+    assert arrays["32"]["subject"] == names

@@ -17,12 +17,11 @@
 import glob
 import multiprocessing as mp
 import time
-from collections.abc import Mapping, Sequence
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from collections.abc import Sequence
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import dataclass
 from os.path import join
 from pathlib import Path
-from typing import Any
 
 import h5py
 import nibabel as nib
@@ -81,11 +80,16 @@ def _check_same_grid(
     ValueError
         If shape or affine differ.
     """
-    if img1.shape != img2.shape or not np.allclose(img1.affine, img2.affine):
-        raise ValueError(
+    same_shape = img1.shape == img2.shape
+    same_affine = np.allclose(img1.affine, img2.affine)
+    if not same_shape or not same_affine:
+        msg = (
             f"{name1} and {name2} must share the same shape and affine, "
-            f"got shapes {tuple(img1.shape)} vs {tuple(img2.shape)}."
+            f"got shapes {tuple(img1.shape)} vs {tuple(img2.shape)}"
         )
+        if same_shape and not same_affine:
+            msg += f", affines {np.asarray(img1.affine)} vs {np.asarray(img2.affine)}"
+        raise ValueError(msg + ".")
 
 
 def _require_conformed_intensity(img: nib.analyze.SpatialImage, path: str) -> None:
@@ -149,32 +153,6 @@ def _require_integer_seg(img: nib.analyze.SpatialImage, path: str) -> None:
         raise ValueError(
             f"Segmentation '{path}' must be an unscaled integer volume."
         )
-
-
-def _process_subject_worker(
-    state: Mapping[str, Any],
-    subject_path: str,
-    blank_slice_thresh: int,
-) -> SubjectSliceBatch:
-    """
-    Process one subject in a worker process.
-
-    Parameters
-    ----------
-    state : Mapping[str, Any]
-        Picklable fields needed to build an H5pyDataset-like processor.
-    subject_path : str
-        Subject directory.
-    blank_slice_thresh : int
-        Blank-slice filter threshold.
-
-    Returns
-    -------
-    SubjectSliceBatch
-        Slice arrays for HDF5 append.
-    """
-    processor = H5pyDataset.from_worker_state(state)
-    return processor.prepare_subject(subject_path, blank_slice_thresh)
 
 
 class H5pyDataset:
@@ -302,78 +280,6 @@ class H5pyDataset:
             self.subject_dirs = glob.glob(self.search_pattern)
 
         self.data_set_size = len(self.subject_dirs)
-
-    def worker_state(self) -> dict[str, Any]:
-        """
-        Return picklable state for process-pool workers.
-
-        Returns
-        -------
-        dict[str, Any]
-            Fields required by :meth:`from_worker_state`.
-        """
-        return {
-            "dataset_name": self.dataset_name,
-            "data_path": self.data_path,
-            "thickness": self.slice_thickness,
-            "image_name": self.orig_name,
-            "gt_name": self.aparc_name,
-            "gt_nocc": self.aparc_nocc,
-            "processing": self.processing,
-            "plane": self.plane,
-            "sizes": self.available_sizes,
-            "max_weight": self.max_weight,
-            "edge_weight": self.edge_weight,
-            "hires_weight": self.hires_weight,
-            "gradient": self.gradient,
-            "gm_mask": self.gm_mask,
-            "lut": self.lut,
-            "labels": self.labels,
-            "labels_sag": self.labels_sag,
-            "lateralization": self.lateralization,
-            "subject_dirs": [],
-            "csv_file": None,
-            "pattern": "*",
-        }
-
-    @classmethod
-    def from_worker_state(cls, state: Mapping[str, Any]) -> "H5pyDataset":
-        """
-        Reconstruct a dataset helper inside a worker process.
-
-        Parameters
-        ----------
-        state : Mapping[str, Any]
-            State from :meth:`worker_state`.
-
-        Returns
-        -------
-        H5pyDataset
-            Dataset helper with precomputed LUT fields.
-        """
-        # Avoid re-reading the LUT file in every worker: inject precomputed tables.
-        obj = object.__new__(cls)
-        obj.dataset_name = state["dataset_name"]
-        obj.data_path = state["data_path"]
-        obj.slice_thickness = state["thickness"]
-        obj.orig_name = state["image_name"]
-        obj.aparc_name = state["gt_name"]
-        obj.aparc_nocc = state["gt_nocc"]
-        obj.processing = state["processing"]
-        obj.plane = state["plane"]
-        obj.available_sizes = state["sizes"]
-        obj.max_weight = state["max_weight"]
-        obj.edge_weight = state["edge_weight"]
-        obj.hires_weight = state["hires_weight"]
-        obj.gradient = state["gradient"]
-        obj.gm_mask = state["gm_mask"]
-        obj.lut = state["lut"]
-        obj.labels = state["labels"]
-        obj.labels_sag = state["labels_sag"]
-        obj.lateralization = state["lateralization"]
-        obj.subject_dirs = []
-        obj.data_set_size = 0
-        return obj
 
     def _load_volumes(
         self, subject_path: str
@@ -663,7 +569,7 @@ class H5pyDataset:
         subj.resize(old + 1, axis=0)
         subj[old] = batch.subject
 
-    def create_hdf5_dataset(self, blt: int, threads: int = 1):
+    def create_hdf5_dataset(self, blt: int, threads: int = 1) -> int:
         """
         Create a hdf5 dataset.
 
@@ -673,74 +579,115 @@ class H5pyDataset:
             Blank slice threshold.
         threads : int, default=1
             Number of worker processes for subject processing. ``1`` runs serially.
+            Parallel mode keeps at most ``threads`` subjects in flight and drops each
+            finished future after collecting its result so memory stays bounded.
+
+        Returns
+        -------
+        int
+            Number of subjects written to the HDF5 file.
+
+        Raises
+        ------
+        RuntimeError
+            If no subject was written successfully.
         """
         start_d = time.time()
         failed: list[tuple[int, str, str]] = []
         written_subjects = 0
         threads = max(1, int(threads))
+        dataset_path = Path(self.dataset_name)
 
-        with h5py.File(self.dataset_name, "w") as hf:
-            if threads == 1:
-                for idx, current_subject in enumerate(self.subject_dirs):
-                    LOGGER.info(
-                        f"Volume Nr: {idx + 1} Processing MRI Data from {current_subject}/{self.orig_name}"
-                    )
-                    try:
-                        batch = self.prepare_subject(current_subject, blt)
-                        self._append_batch(hf, batch)
-                        written_subjects += 1
-                    except Exception as e:
-                        failed.append((idx, current_subject, f"{type(e).__name__}: {e}"))
-                        LOGGER.error(
-                            f"Volume Nr: {idx + 1} subject '{current_subject}' failed and was skipped. "
-                            f"Error: {type(e).__name__}: {e}",
-                            exc_info=True,
-                        )
-            else:
-                state = self.worker_state()
-                futures = {}
-                # spawn avoids fork-after-threads issues when called from a threaded host.
-                with ProcessPoolExecutor(
-                    max_workers=threads, mp_context=mp.get_context("spawn")
-                ) as pool:
+        try:
+            with h5py.File(self.dataset_name, "w") as hf:
+                if threads == 1:
                     for idx, current_subject in enumerate(self.subject_dirs):
                         LOGGER.info(
-                            f"Volume Nr: {idx + 1} Scheduling MRI Data from {current_subject}/{self.orig_name}"
+                            f"Volume Nr: {idx + 1} Processing MRI Data from {current_subject}/{self.orig_name}"
                         )
-                        fut = pool.submit(
-                            _process_subject_worker, state, current_subject, blt
-                        )
-                        futures[fut] = (idx, current_subject)
-
-                    pending: dict[int, SubjectSliceBatch | BaseException] = {}
-                    next_idx = 0
-                    for fut in as_completed(futures):
-                        idx, current_subject = futures[fut]
                         try:
-                            pending[idx] = fut.result()
+                            batch = self.prepare_subject(current_subject, blt)
+                            self._append_batch(hf, batch)
+                            written_subjects += 1
                         except Exception as e:
-                            pending[idx] = e
+                            failed.append(
+                                (idx, current_subject, f"{type(e).__name__}: {e}")
+                            )
+                            LOGGER.error(
+                                f"Volume Nr: {idx + 1} subject '{current_subject}' failed and was skipped. "
+                                f"Error: {type(e).__name__}: {e}",
+                                exc_info=True,
+                            )
+                else:
+                    # spawn avoids fork-after-threads issues when called from a threaded host.
+                    with ProcessPoolExecutor(
+                        max_workers=threads, mp_context=mp.get_context("spawn")
+                    ) as pool:
+                        subject_iter = enumerate(self.subject_dirs)
+                        futures: dict = {}
+                        pending: dict[int, SubjectSliceBatch | BaseException] = {}
+                        next_idx = 0
+                        exhausted = False
 
-                        while next_idx in pending:
-                            result = pending.pop(next_idx)
-                            subject_path = self.subject_dirs[next_idx]
-                            if isinstance(result, BaseException):
-                                failed.append(
-                                    (
-                                        next_idx,
-                                        subject_path,
-                                        f"{type(result).__name__}: {result}",
+                        def _submit_one() -> bool:
+                            nonlocal exhausted
+                            try:
+                                idx, current_subject = next(subject_iter)
+                            except StopIteration:
+                                exhausted = True
+                                return False
+                            LOGGER.info(
+                                f"Volume Nr: {idx + 1} Scheduling MRI Data from "
+                                f"{current_subject}/{self.orig_name}"
+                            )
+                            # H5pyDataset pickles cleanly under spawn; submit the bound method.
+                            fut = pool.submit(self.prepare_subject, current_subject, blt)
+                            futures[fut] = (idx, current_subject)
+                            return True
+
+                        while len(futures) < threads and _submit_one():
+                            pass
+
+                        while futures:
+                            done, _ = wait(
+                                set(futures), return_when=FIRST_COMPLETED
+                            )
+                            for fut in done:
+                                idx, _current_subject = futures.pop(fut)
+                                try:
+                                    pending[idx] = fut.result()
+                                except Exception as e:
+                                    pending[idx] = e
+
+                            while next_idx in pending:
+                                result = pending.pop(next_idx)
+                                subject_path = self.subject_dirs[next_idx]
+                                if isinstance(result, BaseException):
+                                    failed.append(
+                                        (
+                                            next_idx,
+                                            subject_path,
+                                            f"{type(result).__name__}: {result}",
+                                        )
                                     )
-                                )
-                                LOGGER.error(
-                                    f"Volume Nr: {next_idx + 1} subject '{subject_path}' failed and was skipped. "
-                                    f"Error: {type(result).__name__}: {result}",
-                                    exc_info=result,
-                                )
-                            else:
-                                self._append_batch(hf, result)
-                                written_subjects += 1
-                            next_idx += 1
+                                    LOGGER.error(
+                                        f"Volume Nr: {next_idx + 1} subject '{subject_path}' "
+                                        f"failed and was skipped. "
+                                        f"Error: {type(result).__name__}: {result}",
+                                        exc_info=result,
+                                    )
+                                else:
+                                    self._append_batch(hf, result)
+                                    written_subjects += 1
+                                next_idx += 1
+
+                            while not exhausted and len(futures) < threads:
+                                if not _submit_one():
+                                    break
+        except Exception:
+            if written_subjects == 0 and dataset_path.exists():
+                dataset_path.unlink()
+            raise
 
         if failed:
             summary = "; ".join(
@@ -760,9 +707,20 @@ class H5pyDataset:
             )
 
         end_d = time.time() - start_d
+        if written_subjects == 0:
+            if dataset_path.exists():
+                dataset_path.unlink()
+            LOGGER.error(
+                f"No subjects were written to {self.dataset_name}; removed empty output."
+            )
+            raise RuntimeError(
+                f"No subjects were written to {self.dataset_name}."
+            )
+
         LOGGER.info(
             f"Successfully written {self.dataset_name} in {end_d:.3f} seconds."
         )
+        return written_subjects
 
 
 def make_parser():
@@ -905,7 +863,7 @@ def make_parser():
     return parser
 
 
-def main(args):
+def main(args) -> int:
     dataset_params = {
         "dataset_name": args.hdf5_name,
         "data_path": args.data_dir,
@@ -928,10 +886,17 @@ def main(args):
     }
 
     dataset_generator = H5pyDataset(params=dataset_params, processing=args.processing)
-    dataset_generator.create_hdf5_dataset(args.blank_slice_thresh, threads=args.threads)
+    try:
+        dataset_generator.create_hdf5_dataset(
+            args.blank_slice_thresh, threads=args.threads
+        )
+    except RuntimeError as e:
+        LOGGER.error(str(e))
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
     parser = make_parser()
     args = parser.parse_args()
-    main(args)
+    raise SystemExit(main(args))
