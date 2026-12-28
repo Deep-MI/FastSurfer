@@ -336,11 +336,13 @@ def normalize_wm_mask_ball(
     ispace = itk_image.GetSpacing()
 
     def get_distance(axis):
-        ii = np.arange(isize[2 - axis])
+        # axis counts the axes of the numpy array (zyx), size, spacing and centroid are in xyz order
+        itk_axis = 2 - axis
+        ii = np.arange(isize[itk_axis])
         for i in range(3):
             if i != axis:
                 ii = np.expand_dims(ii, 0 if i < axis else -1)
-        xx = ispace[axis] * (ii - centroid[axis])
+        xx = ispace[itk_axis] * (ii - centroid[itk_axis])
         return xx * xx
 
     zz, yy, xx = map(get_distance, range(3))
