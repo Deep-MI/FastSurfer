@@ -150,6 +150,9 @@ def hypvinn_preproc(
     if mode != "t1t2":
         raise RuntimeError("hypvinn_preproc should only be called for t1t2 mode.")
     registered_t2_path = subject_dir / "mri/T2_nu_reg.mgz"
+    if registered_t2_path.is_symlink():
+        # reg_mode none links to the input T2, writing to the link would overwrite that image
+        registered_t2_path.unlink()
     if reg_mode != "none":
         from nibabel.analyze import AnalyzeImage
         load_res = time.time()
