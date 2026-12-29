@@ -336,11 +336,13 @@ def normalize_wm_mask_ball(
     ispace = itk_image.GetSpacing()
 
     def get_distance(axis):
-        ii = np.arange(isize[2 - axis])
+        # axis counts the axes of the numpy array (zyx), size, spacing and centroid are in xyz order
+        itk_axis = 2 - axis
+        ii = np.arange(isize[itk_axis])
         for i in range(3):
             if i != axis:
                 ii = np.expand_dims(ii, 0 if i < axis else -1)
-        xx = ispace[axis] * (ii - centroid[axis])
+        xx = ispace[itk_axis] * (ii - centroid[itk_axis])
         return xx * xx
 
     zz, yy, xx = map(get_distance, range(3))
@@ -530,7 +532,8 @@ def get_tal_origin_voxel(tal: npt.ArrayLike, image: sitk.Image) -> np.ndarray:
     _logger = logging.getLogger(__name__ + ".get_talairach_origin_voxel")
     _logger.debug(f"Talairach Physical Origin: {tal_origin}")
 
-    vox_origin = image.TransformPhysicalPointToIndex(tal_origin)
+    # the transform is in RAS coordinates, SimpleITK images are in LPS coordinates
+    vox_origin = image.TransformPhysicalPointToIndex(tal_origin * [-1, -1, 1])
     _logger.info(f"Talairach Voxel Origin: {vox_origin}")
     return vox_origin
 
