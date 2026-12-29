@@ -532,7 +532,8 @@ def get_tal_origin_voxel(tal: npt.ArrayLike, image: sitk.Image) -> np.ndarray:
     _logger = logging.getLogger(__name__ + ".get_talairach_origin_voxel")
     _logger.debug(f"Talairach Physical Origin: {tal_origin}")
 
-    vox_origin = image.TransformPhysicalPointToIndex(tal_origin)
+    # the transform is in RAS coordinates, SimpleITK images are in LPS coordinates
+    vox_origin = image.TransformPhysicalPointToIndex(tal_origin * [-1, -1, 1])
     _logger.info(f"Talairach Voxel Origin: {vox_origin}")
     return vox_origin
 
