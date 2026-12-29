@@ -1637,7 +1637,7 @@ def conformed_vox_img_size(
                 ).astype(int)
         # use cube (same size in all directions) with MAX_DIMENSION in each direction as minimum
         if _img_size == "auto":
-            target_img_size = np.full_like(np.maximum(MAX_DIMENSION, target_img_size), np.amax(target_img_size))
+            target_img_size = np.full_like(target_img_size, max(MAX_DIMENSION, np.amax(target_img_size)))
     else:
         raise ValueError("Invalid value for img_size passed.")
     return target_vox_size, target_img_size
