@@ -35,18 +35,28 @@ def _preproc(subject_dir, reg_mode, t2_name):
                                    subject_dir=subject_dir, threads=1)
 
 
-@pytest.mark.parametrize("t2_name", ["T2_nu.mgz", "T2_other.mgz"])
-def test_second_run_without_registration(subject_dir, t2_name):
+@pytest.mark.parametrize("t2_name, expected", [("T2_nu.mgz", 2), ("T2_other.mgz", 3), ("T2_nu_reg.mgz", 2)])
+def test_second_run_without_registration(subject_dir, t2_name, expected):
     """The second run uses its own T2 image and leaves the one of the first run alone."""
     _write_image(subject_dir / "mri/T2_other.mgz", 3)
     registered = _preproc(subject_dir, "none", t2_name)
-    assert _value(registered) == _value(subject_dir / "mri" / t2_name)
+    assert _value(registered) == expected
     assert _value(subject_dir / "mri/T2_nu.mgz") == 2
 
 
-def test_registration_after_run_without(subject_dir, monkeypatch):
-    """The registered image is a file of its own and does not replace the input image."""
-    monkeypatch.setattr(preproc, "t1_to_t2_registration", lambda output_path, **_: _write_image(output_path, 4))
-    registered = _preproc(subject_dir, "coreg", "T2_nu.mgz")
+def test_registered_image_as_input(subject_dir):
+    """A registered image of an earlier run can be the T2 input and is kept."""
+    registered_path = subject_dir / "mri/T2_nu_reg.mgz"
+    registered_path.unlink()
+    _write_image(registered_path, 4)
+    registered = _preproc(subject_dir, "none", "T2_nu_reg.mgz")
+    assert not registered.is_symlink()
     assert _value(registered) == 4
-    assert _value(subject_dir / "mri/T2_nu.mgz") == 2
+
+
+@pytest.mark.parametrize("t2_name", ["T2_nu.mgz", "T2_nu_reg.mgz"])
+def test_second_run_in_linked_subject_dir(subject_dir, tmp_path_factory, t2_name):
+    """The link to the T2 image is also valid if the path of the subject directory contains a link."""
+    linked_dir = tmp_path_factory.mktemp("links") / "subject"
+    linked_dir.symlink_to(subject_dir, target_is_directory=True)
+    assert _value(_preproc(linked_dir, "none", t2_name)) == 2

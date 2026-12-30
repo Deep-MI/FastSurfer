@@ -152,6 +152,7 @@ def hypvinn_preproc(
     registered_t2_path = subject_dir / "mri/T2_nu_reg.mgz"
     if registered_t2_path.is_symlink():
         # reg_mode none links to the input T2, writing to the link would overwrite that image
+        t2_path = t2_path.resolve()  # t2_path may be the link itself
         registered_t2_path.unlink()
     if reg_mode != "none":
         from nibabel.analyze import AnalyzeImage
@@ -182,8 +183,10 @@ def hypvinn_preproc(
             "the multi-modal input mode.\nUnregistered images can generate wrong "
             "predictions. Ignore this message, if input images are already registered."
         )
+        if t2_path.resolve() == registered_t2_path.resolve():
+            return registered_t2_path
         try:
-            registered_t2_path.symlink_to(os.path.relpath(t2_path, registered_t2_path.parent))
+            registered_t2_path.symlink_to(os.path.relpath(t2_path.resolve(), registered_t2_path.parent.resolve()))
         except FileNotFoundError as e:
             msg = f"Could not create symlink. Does the folder {registered_t2_path.parent} exist?"
             LOGGER.error(msg)
