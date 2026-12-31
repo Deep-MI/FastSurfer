@@ -80,22 +80,19 @@ def check_freesurfer(check_version: bool = True) -> None:
             raise FastSurferCompatError("Could not find/read FreeSurfer build-stamp file.")
 
 def softlink_or_copy(source: str | Path, target: str | Path) -> None:
-    """Create soft link or copy file if linking fails"""
-    source_path = Path(source)
+    """Create soft link or copy if linking fails, a relative source is relative to the directory of target"""
     target_path = Path(target)
-
-    if target_path.exists():
-        target_path.unlink()
+    target_path.unlink(missing_ok=True)
 
     try:
-        target_path.symlink_to(source_path)
+        target_path.symlink_to(source)
     except OSError:
-        # If symlink fails, copy the file
-        from shutil import copy2
+        # If symlink fails, copy the file or directory
+        from shutil import copy2, copytree
 
-        if not target_path.is_absolute():
-            target_path = (source.parent / target_path).resolve()
-        copy2(source_path, target_path)
+        source_path = target_path.parent / source
+        copy = copytree if source_path.is_dir() else copy2
+        copy(source_path, target_path)
 
 
 def get_voxel_size(image_file: Path) -> float:
