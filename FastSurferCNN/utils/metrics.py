@@ -295,7 +295,7 @@ def volume_similarity(pred, gt):
     """
     Calculate the Volume Similarity between pred and gt.
     """
-    pred_vol, gt_vol = np.sum(pred), np.save(gt)
+    pred_vol, gt_vol = np.sum(pred), np.sum(gt)
     return 1.0 - np.abs(pred_vol - gt_vol) / (pred_vol + gt_vol)
 
 
