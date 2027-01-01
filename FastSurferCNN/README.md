@@ -151,6 +151,7 @@ file could be something like `/dataset/D1/subject1/mri_volume.mgz and /dataset/D
 * `--processing`: Use aseg, aparc or no specific mapping processing. Default: aparc
 * `--sizes`: Resolutions of images in the dataset. Default: 256
 * `--edge_w`: Weight for edges in weight mask. Default=5
+* `--threads`: Number of processes for subject processing (default: 1, serial). Raise to parallelize independent subjects; memory use grows with the worker count.
 
 ### Example Command: Axial (Single Resolution)
 ```bash
