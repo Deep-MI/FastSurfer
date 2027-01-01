@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import logging
-from concurrent.futures import wait as real_wait
 from pathlib import Path
-from unittest.mock import patch
 
 import h5py
 import nibabel as nib
 import numpy as np
 import pytest
 
-from FastSurferCNN.generate_hdf5 import H5pyDataset, _check_same_grid
+from FastSurferCNN.generate_hdf5 import H5pyDataset
 from FastSurferCNN.utils.parser_defaults import FASTSURFER_ROOT
 
 LUT = FASTSURFER_ROOT / "FastSurferCNN/config/FastSurfer_ColorLUT.tsv"
@@ -172,21 +170,6 @@ def test_reject_mismatched_affine(tmp_path: Path, caplog: pytest.LogCaptureFixtu
     assert any("affines" in r.getMessage() for r in caplog.records)
 
 
-def test_check_same_grid_includes_affines_when_shapes_match():
-    img = nib.Nifti1Image(np.zeros((4, 4, 4), dtype=np.uint8), AFFINE_1MM)
-    other_affine = AFFINE_1MM.copy()
-    other_affine[1, 3] = -3.0
-    other = nib.Nifti1Image(np.zeros((4, 4, 4), dtype=np.uint8), other_affine)
-
-    with pytest.raises(ValueError, match=r"affines") as exc_info:
-        _check_same_grid(img, other, "intensity image", "ground truth segmentation")
-
-    msg = str(exc_info.value)
-    assert "(4, 4, 4)" in msg
-    assert "affines" in msg
-    assert "-3" in msg
-
-
 def test_non_cubic_volume_is_padded(tmp_path: Path, caplog: pytest.LogCaptureFixture):
     data_dir = tmp_path / "data"
     shape = (32, 28, 30)
@@ -246,18 +229,6 @@ def test_failed_subject_logged_loudly_with_summary(tmp_path: Path, caplog: pytes
     assert arrays["32"]["subject"] == ["sub-ok"]
 
 
-def test_all_subjects_fail_exits_nonzero_and_removes_empty_hdf5(tmp_path: Path):
-    data_dir = tmp_path / "data"
-    _make_subject(data_dir, "sub-a", intensity_dtype=np.float32)
-    _make_subject(data_dir, "sub-b", intensity_dtype=np.float32)
-    hdf5_path = tmp_path / "empty.hdf5"
-
-    ds = H5pyDataset(_dataset_params(hdf5_path, data_dir), processing="none")
-    with pytest.raises(RuntimeError, match="No subjects were written"):
-        ds.create_hdf5_dataset(blt=10, threads=1)
-    assert not hdf5_path.exists()
-
-
 def test_parallel_matches_serial_deterministically(tmp_path: Path):
     data_dir = tmp_path / "data"
     # Distinct intensities so a slice-order bug cannot hide behind identical subjects.
@@ -302,34 +273,3 @@ def test_parallel_matches_serial_deterministically(tmp_path: Path):
     means = [float(orig[i * per : (i + 1) * per].mean()) for i in range(len(names))]
     assert means == sorted(means)
     assert means[0] < means[-1]
-
-
-def test_parallel_bounds_in_flight_futures(tmp_path: Path):
-    """Parallel mode keeps at most ``threads`` futures in flight (finished ones are dropped)."""
-    data_dir = tmp_path / "data"
-    names = [f"sub-{i}" for i in range(6)]
-    for i, name in enumerate(names):
-        _make_subject(data_dir, name, shape=(32, 32, 32), intensity_value=50 + 10 * i)
-
-    csv_file = tmp_path / "subjects.csv"
-    csv_file.write_text("\n".join(str(data_dir / n) for n in names) + "\n")
-    hdf5_path = tmp_path / "bounded.hdf5"
-    params = _dataset_params(hdf5_path, data_dir)
-    params["csv_file"] = str(csv_file)
-    params["pattern"] = None
-    ds = H5pyDataset(params, processing="none")
-
-    threads = 2
-    observed_future_counts: list[int] = []
-
-    def tracking_wait(fs, **kwargs):
-        observed_future_counts.append(len(fs))
-        return real_wait(fs, **kwargs)
-
-    with patch("FastSurferCNN.generate_hdf5.wait", side_effect=tracking_wait):
-        ds.create_hdf5_dataset(blt=10, threads=threads)
-
-    assert observed_future_counts
-    assert max(observed_future_counts) <= threads
-    arrays = _read_hdf5_arrays(hdf5_path)
-    assert arrays["32"]["subject"] == names

@@ -579,8 +579,9 @@ class H5pyDataset:
             Blank slice threshold.
         threads : int, default=1
             Number of worker processes for subject processing. ``1`` runs serially.
-            Parallel mode keeps at most ``threads`` subjects in flight and drops each
-            finished future after collecting its result so memory stays bounded.
+            Parallel mode holds at most ``threads`` subjects at a time, counting both
+            running subjects and finished ones waiting to be written in order, so memory
+            stays bounded.
 
         Returns
         -------
@@ -598,96 +599,91 @@ class H5pyDataset:
         threads = max(1, int(threads))
         dataset_path = Path(self.dataset_name)
 
-        try:
-            with h5py.File(self.dataset_name, "w") as hf:
-                if threads == 1:
-                    for idx, current_subject in enumerate(self.subject_dirs):
-                        LOGGER.info(
-                            f"Volume Nr: {idx + 1} Processing MRI Data from {current_subject}/{self.orig_name}"
+        with h5py.File(self.dataset_name, "w") as hf:
+            if threads == 1:
+                for idx, current_subject in enumerate(self.subject_dirs):
+                    LOGGER.info(
+                        f"Volume Nr: {idx + 1} Processing MRI Data from {current_subject}/{self.orig_name}"
+                    )
+                    try:
+                        batch = self.prepare_subject(current_subject, blt)
+                        self._append_batch(hf, batch)
+                        written_subjects += 1
+                    except Exception as e:
+                        failed.append(
+                            (idx, current_subject, f"{type(e).__name__}: {e}")
                         )
+                        LOGGER.error(
+                            f"Volume Nr: {idx + 1} subject '{current_subject}' failed and was skipped. "
+                            f"Error: {type(e).__name__}: {e}",
+                            exc_info=True,
+                        )
+            else:
+                # spawn avoids fork-after-threads issues when called from a threaded host.
+                with ProcessPoolExecutor(
+                    max_workers=threads, mp_context=mp.get_context("spawn")
+                ) as pool:
+                    subject_iter = enumerate(self.subject_dirs)
+                    futures: dict = {}
+                    pending: dict[int, SubjectSliceBatch | BaseException] = {}
+                    next_idx = 0
+                    exhausted = False
+
+                    def _submit_one() -> bool:
+                        nonlocal exhausted
                         try:
-                            batch = self.prepare_subject(current_subject, blt)
-                            self._append_batch(hf, batch)
-                            written_subjects += 1
-                        except Exception as e:
-                            failed.append(
-                                (idx, current_subject, f"{type(e).__name__}: {e}")
-                            )
-                            LOGGER.error(
-                                f"Volume Nr: {idx + 1} subject '{current_subject}' failed and was skipped. "
-                                f"Error: {type(e).__name__}: {e}",
-                                exc_info=True,
-                            )
-                else:
-                    # spawn avoids fork-after-threads issues when called from a threaded host.
-                    with ProcessPoolExecutor(
-                        max_workers=threads, mp_context=mp.get_context("spawn")
-                    ) as pool:
-                        subject_iter = enumerate(self.subject_dirs)
-                        futures: dict = {}
-                        pending: dict[int, SubjectSliceBatch | BaseException] = {}
-                        next_idx = 0
-                        exhausted = False
+                            idx, current_subject = next(subject_iter)
+                        except StopIteration:
+                            exhausted = True
+                            return False
+                        LOGGER.info(
+                            f"Volume Nr: {idx + 1} Scheduling MRI Data from "
+                            f"{current_subject}/{self.orig_name}"
+                        )
+                        # H5pyDataset pickles cleanly under spawn; submit the bound method.
+                        fut = pool.submit(self.prepare_subject, current_subject, blt)
+                        futures[fut] = (idx, current_subject)
+                        return True
 
-                        def _submit_one() -> bool:
-                            nonlocal exhausted
+                    while len(futures) < threads and _submit_one():
+                        pass
+
+                    while futures:
+                        done, _ = wait(
+                            set(futures), return_when=FIRST_COMPLETED
+                        )
+                        for fut in done:
+                            idx, _current_subject = futures.pop(fut)
                             try:
-                                idx, current_subject = next(subject_iter)
-                            except StopIteration:
-                                exhausted = True
-                                return False
-                            LOGGER.info(
-                                f"Volume Nr: {idx + 1} Scheduling MRI Data from "
-                                f"{current_subject}/{self.orig_name}"
-                            )
-                            # H5pyDataset pickles cleanly under spawn; submit the bound method.
-                            fut = pool.submit(self.prepare_subject, current_subject, blt)
-                            futures[fut] = (idx, current_subject)
-                            return True
+                                pending[idx] = fut.result()
+                            except Exception as e:
+                                pending[idx] = e
 
-                        while len(futures) < threads and _submit_one():
-                            pass
-
-                        while futures:
-                            done, _ = wait(
-                                set(futures), return_when=FIRST_COMPLETED
-                            )
-                            for fut in done:
-                                idx, _current_subject = futures.pop(fut)
-                                try:
-                                    pending[idx] = fut.result()
-                                except Exception as e:
-                                    pending[idx] = e
-
-                            while next_idx in pending:
-                                result = pending.pop(next_idx)
-                                subject_path = self.subject_dirs[next_idx]
-                                if isinstance(result, BaseException):
-                                    failed.append(
-                                        (
-                                            next_idx,
-                                            subject_path,
-                                            f"{type(result).__name__}: {result}",
-                                        )
+                        while next_idx in pending:
+                            result = pending.pop(next_idx)
+                            subject_path = self.subject_dirs[next_idx]
+                            if isinstance(result, BaseException):
+                                failed.append(
+                                    (
+                                        next_idx,
+                                        subject_path,
+                                        f"{type(result).__name__}: {result}",
                                     )
-                                    LOGGER.error(
-                                        f"Volume Nr: {next_idx + 1} subject '{subject_path}' "
-                                        f"failed and was skipped. "
-                                        f"Error: {type(result).__name__}: {result}",
-                                        exc_info=result,
-                                    )
-                                else:
-                                    self._append_batch(hf, result)
-                                    written_subjects += 1
-                                next_idx += 1
+                                )
+                                LOGGER.error(
+                                    f"Volume Nr: {next_idx + 1} subject '{subject_path}' "
+                                    f"failed and was skipped. "
+                                    f"Error: {type(result).__name__}: {result}",
+                                    exc_info=result,
+                                )
+                            else:
+                                self._append_batch(hf, result)
+                                written_subjects += 1
+                            next_idx += 1
 
-                            while not exhausted and len(futures) < threads:
-                                if not _submit_one():
-                                    break
-        except Exception:
-            if written_subjects == 0 and dataset_path.exists():
-                dataset_path.unlink()
-            raise
+                        while not exhausted and len(futures) + len(pending) < threads:
+                            if not _submit_one():
+                                break
 
         if failed:
             summary = "; ".join(
