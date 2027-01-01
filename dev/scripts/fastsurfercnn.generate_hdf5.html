@@ -498,6 +498,7 @@
                                       <span class="p">[</span><span class="o">--</span><span class="n">processing</span> <span class="p">{</span><span class="n">aparc</span><span class="p">,</span><span class="n">aseg</span><span class="p">,</span><span class="n">none</span><span class="p">}]</span>
                                       <span class="p">[</span><span class="o">--</span><span class="n">blank_slice_thresh</span> <span class="n">BLANK_SLICE_THRESH</span><span class="p">]</span>
                                       <span class="p">[</span><span class="o">--</span><span class="n">sizes</span> <span class="n">SIZES</span> <span class="p">[</span><span class="n">SIZES</span> <span class="o">...</span><span class="p">]]</span>
+                                      <span class="p">[</span><span class="o">--</span><span class="n">threads</span> <span class="n">THREADS</span><span class="p">]</span>
 </pre></div>
 </div>
 <section id="FastSurferCNN.generate_hdf5-make_parser-named-arguments">
@@ -580,6 +581,10 @@
 <dt><kbd>--sizes</kbd></dt>
 <dd><p>Sizes of images in the dataset. Default: 256</p>
 <p>Default: <code class="docutils literal notranslate"><span class="pre">256</span></code></p>
+</dd>
+<dt><kbd>--threads</kbd></dt>
+<dd><p>Number of processes for subject processing (default: 1, serial). Raise to parallelize independent subjects; memory use grows with the worker count.</p>
+<p>Default: <code class="docutils literal notranslate"><span class="pre">1</span></code></p>
 </dd>
 </dl>
 </section>

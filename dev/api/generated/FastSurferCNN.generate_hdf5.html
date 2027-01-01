@@ -479,9 +479,10 @@
         <article role="main" id="furo-main-content">
           <section id="module-FastSurferCNN.generate_hdf5">
 <span id="fastsurfercnn-generate-hdf5"></span><h1>FastSurferCNN.generate_hdf5<a class="headerlink" href="#module-FastSurferCNN.generate_hdf5" title="Link to this heading">¶</a></h1>
+<p>Build multi-resolution FastSurferCNN training HDF5 files from subject volumes.</p>
 <dl class="py class">
 <dt class="sig sig-object py" id="FastSurferCNN.generate_hdf5.H5pyDataset">
-<em class="property"><span class="pre">class</span><span class="w"> </span></em><span class="sig-prename descclassname"><span class="pre">FastSurferCNN.generate_hdf5.</span></span><span class="sig-name descname"><span class="pre">H5pyDataset</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">params</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">processing</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'aparc'</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/4bf3239/FastSurferCNN/generate_hdf5.py#L45-L380"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#FastSurferCNN.generate_hdf5.H5pyDataset" title="Link to this definition">¶</a></dt>
+<em class="property"><span class="pre">class</span><span class="w"> </span></em><span class="sig-prename descclassname"><span class="pre">FastSurferCNN.generate_hdf5.</span></span><span class="sig-name descname"><span class="pre">H5pyDataset</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">params</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">processing</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'aparc'</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/45d4bac/FastSurferCNN/generate_hdf5.py#L158-L719"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#FastSurferCNN.generate_hdf5.H5pyDataset" title="Link to this definition">¶</a></dt>
 <dd><p>Class representing H5py Dataset.</p>
 <p class="rubric">Attributes</p>
 <div class="table-wrapper docutils container">
@@ -560,13 +561,13 @@
 <tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">_load_volumes</span></code>(subject_path)</p></td>
 <td><p>Load the given image and segmentation and gets the zoom values.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#FastSurferCNN.generate_hdf5.H5pyDataset.transform" title="FastSurferCNN.generate_hdf5.H5pyDataset.transform"><code class="xref py py-obj docutils literal notranslate"><span class="pre">transform</span></code></a>(plane, imgs, zoom)</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#FastSurferCNN.generate_hdf5.H5pyDataset.transform" title="FastSurferCNN.generate_hdf5.H5pyDataset.transform"><code class="xref py py-obj docutils literal notranslate"><span class="pre">transform</span></code></a>(imgs, zoom)</p></td>
 <td><p>Transform the image and zoom along the given axis.</p></td>
 </tr>
 <tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">_pad_image</span></code>(img, max_out)</p></td>
 <td><p>Pad the margins of the input image with zeros.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#FastSurferCNN.generate_hdf5.H5pyDataset.create_hdf5_dataset" title="FastSurferCNN.generate_hdf5.H5pyDataset.create_hdf5_dataset"><code class="xref py py-obj docutils literal notranslate"><span class="pre">create_hdf5_dataset</span></code></a>(blt)</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#FastSurferCNN.generate_hdf5.H5pyDataset.create_hdf5_dataset" title="FastSurferCNN.generate_hdf5.H5pyDataset.create_hdf5_dataset"><code class="xref py py-obj docutils literal notranslate"><span class="pre">create_hdf5_dataset</span></code></a>(blt[, threads])</p></td>
 <td><p>Create a hdf5 dataset.</p></td>
 </tr>
 </tbody>
@@ -574,12 +575,51 @@
 </div>
 <dl class="py method">
 <dt class="sig sig-object py" id="FastSurferCNN.generate_hdf5.H5pyDataset.create_hdf5_dataset">
-<span class="sig-name descname"><span class="pre">create_hdf5_dataset</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">blt</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/4bf3239/FastSurferCNN/generate_hdf5.py#L272-L380"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#FastSurferCNN.generate_hdf5.H5pyDataset.create_hdf5_dataset" title="Link to this definition">¶</a></dt>
+<span class="sig-name descname"><span class="pre">create_hdf5_dataset</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">blt</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">threads</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">1</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/45d4bac/FastSurferCNN/generate_hdf5.py#L572-L719"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#FastSurferCNN.generate_hdf5.H5pyDataset.create_hdf5_dataset" title="Link to this definition">¶</a></dt>
 <dd><p>Create a hdf5 dataset.</p>
 <dl class="field-list">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><dl>
 <dt><strong>blt</strong><span class="classifier"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">int</span></code></a></span></dt><dd><p>Blank slice threshold.</p>
+</dd>
+<dt><strong>threads</strong><span class="classifier"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">int</span></code></a>, default=1</span></dt><dd><p>Number of worker processes for subject processing. <code class="docutils literal notranslate"><span class="pre">1</span></code> runs serially.
+Parallel mode holds at most <code class="docutils literal notranslate"><span class="pre">threads</span></code> subjects at a time, counting both
+running subjects and finished ones waiting to be written in order, so memory
+stays bounded.</p>
+</dd>
+</dl>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><dl class="simple">
+<dt><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">int</span></code></a></dt><dd><p>Number of subjects written to the HDF5 file.</p>
+</dd>
+</dl>
+</dd>
+<dt class="field-odd">Raises<span class="colon">:</span></dt>
+<dd class="field-odd"><dl class="simple">
+<dt><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#RuntimeError" title="(in Python v3.15)"><code class="xref py py-obj docutils literal notranslate"><span class="pre">RuntimeError</span></code></a></dt><dd><p>If no subject was written successfully.</p>
+</dd>
+</dl>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="FastSurferCNN.generate_hdf5.H5pyDataset.prepare_subject">
+<span class="sig-name descname"><span class="pre">prepare_subject</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">subject_path</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">blt</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/45d4bac/FastSurferCNN/generate_hdf5.py#L412-L497"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#FastSurferCNN.generate_hdf5.H5pyDataset.prepare_subject" title="Link to this definition">¶</a></dt>
+<dd><p>Load, validate, and convert one subject into HDF5 slice arrays.</p>
+<dl class="field-list">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><dl>
+<dt><strong>subject_path</strong><span class="classifier"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">str</span></code></a></span></dt><dd><p>Subject directory.</p>
+</dd>
+<dt><strong>blt</strong><span class="classifier"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">int</span></code></a></span></dt><dd><p>Blank slice threshold.</p>
+</dd>
+</dl>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><dl class="simple">
+<dt><a class="reference internal" href="#FastSurferCNN.generate_hdf5.SubjectSliceBatch" title="FastSurferCNN.generate_hdf5.SubjectSliceBatch"><code class="xref py py-obj docutils literal notranslate"><span class="pre">SubjectSliceBatch</span></code></a></dt><dd><p>Arrays for one size group append.</p>
 </dd>
 </dl>
 </dd>
@@ -588,22 +628,20 @@
 
 <dl class="py method">
 <dt class="sig sig-object py" id="FastSurferCNN.generate_hdf5.H5pyDataset.transform">
-<span class="sig-name descname"><span class="pre">transform</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">plane</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">imgs</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">zoom</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/4bf3239/FastSurferCNN/generate_hdf5.py#L216-L247"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#FastSurferCNN.generate_hdf5.H5pyDataset.transform" title="Link to this definition">¶</a></dt>
+<span class="sig-name descname"><span class="pre">transform</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">imgs</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">zoom</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/45d4bac/FastSurferCNN/generate_hdf5.py#L356-L387"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#FastSurferCNN.generate_hdf5.H5pyDataset.transform" title="Link to this definition">¶</a></dt>
 <dd><p>Transform the image and zoom along the given axis.</p>
 <dl class="field-list">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><dl>
-<dt><strong>plane</strong><span class="classifier"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">str</span></code></a></span></dt><dd><p>Plane (sagittal, axial, ).</p>
+<dt><strong>imgs</strong><span class="classifier"><code class="xref py py-obj docutils literal notranslate"><span class="pre">Sequence</span></code>[<code class="xref py py-obj docutils literal notranslate"><span class="pre">npt.NDArray</span></code>]</span></dt><dd><p>Input images (intensity, labels, weights).</p>
 </dd>
-<dt><strong>imgs</strong><span class="classifier"><code class="xref py py-obj docutils literal notranslate"><span class="pre">npt.NDArray</span></code></span></dt><dd><p>Input image.</p>
-</dd>
-<dt><strong>zoom</strong><span class="classifier"><code class="xref py py-obj docutils literal notranslate"><span class="pre">npt.NDArray</span></code></span></dt><dd><p>Zoom factors.</p>
+<dt><strong>zoom</strong><span class="classifier"><code class="xref py py-obj docutils literal notranslate"><span class="pre">Sequence</span></code>[<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">float</span></code></a>]</span></dt><dd><p>Zoom factors.</p>
 </dd>
 </dl>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
 <dd class="field-even"><dl class="simple">
-<dt><code class="xref py py-obj docutils literal notranslate"><span class="pre">npt.NDArray</span></code></dt><dd><p>Transformed image.</p>
+<dt><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><code class="docutils literal notranslate"><span class="pre">list</span></code></a>[<code class="xref py py-obj docutils literal notranslate"><span class="pre">npt.NDArray</span></code>]</dt><dd><p>Transformed images.</p>
 </dd>
 <dt><code class="xref py py-obj docutils literal notranslate"><span class="pre">npt.NDArray</span></code></dt><dd><p>Transformed zoom factors.</p>
 </dd>
@@ -612,6 +650,12 @@
 </dl>
 </dd></dl>
 
+</dd></dl>
+
+<dl class="py class">
+<dt class="sig sig-object py" id="FastSurferCNN.generate_hdf5.SubjectSliceBatch">
+<em class="property"><span class="pre">class</span><span class="w"> </span></em><span class="sig-prename descclassname"><span class="pre">FastSurferCNN.generate_hdf5.</span></span><span class="sig-name descname"><span class="pre">SubjectSliceBatch</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">size</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">orig</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">aseg</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">weight</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">zoom</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">subject</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">num_slices</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/Deep-MI/FastSurfer/blob/45d4bac/FastSurferCNN/generate_hdf5.py#L49-L59"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#FastSurferCNN.generate_hdf5.SubjectSliceBatch" title="Link to this definition">¶</a></dt>
+<dd><p>Processed slices for one subject, ready to append to an HDF5 size group.</p>
 </dd></dl>
 
 </section>
@@ -680,9 +724,11 @@
 <li><a class="reference internal" href="#">FastSurferCNN.generate_hdf5</a><ul>
 <li><a class="reference internal" href="#FastSurferCNN.generate_hdf5.H5pyDataset"><code class="docutils literal notranslate"><span class="pre">H5pyDataset</span></code></a><ul>
 <li><a class="reference internal" href="#FastSurferCNN.generate_hdf5.H5pyDataset.create_hdf5_dataset"><code class="docutils literal notranslate"><span class="pre">H5pyDataset.create_hdf5_dataset()</span></code></a></li>
+<li><a class="reference internal" href="#FastSurferCNN.generate_hdf5.H5pyDataset.prepare_subject"><code class="docutils literal notranslate"><span class="pre">H5pyDataset.prepare_subject()</span></code></a></li>
 <li><a class="reference internal" href="#FastSurferCNN.generate_hdf5.H5pyDataset.transform"><code class="docutils literal notranslate"><span class="pre">H5pyDataset.transform()</span></code></a></li>
 </ul>
 </li>
+<li><a class="reference internal" href="#FastSurferCNN.generate_hdf5.SubjectSliceBatch"><code class="docutils literal notranslate"><span class="pre">SubjectSliceBatch</span></code></a></li>
 </ul>
 </li>
 </ul>
