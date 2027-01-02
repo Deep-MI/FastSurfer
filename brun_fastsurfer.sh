@@ -287,10 +287,10 @@ if [[ "$num_parallel_seg" != 1 ]] && [[ "$surf_only" != "true" ]] && [[ "$res_de
 then
   # device is auto or cuda, auto-detect the device count and make it match with num_parallel_seg
   detected_devices=$($python -c "from torch.cuda import device_count as d ; print(*range(d()), sep=',')")
-  _devices=($detected_devices)
+  IFS="," read -r -a _devices <<< "$detected_devices"
   num_devices="${#_devices[@]}"
   echo "INFO: Auto-detecting CUDA-capable devices to parallelize segmentation, found $num_devices device(s)."
-  if [[ "${#detected_devices[@]}" -le 1 ]] ; then echo "  => No changes!" # keep auto/cuda
+  if [[ "$num_devices" -le 1 ]] ; then echo "  => No changes!" # keep auto/cuda
   elif [[ "$num_parallel_seg" == "max" ]] || [[ "$num_parallel_seg" -gt "$num_devices" ]] ; then
     res_device="cuda:$detected_devices"
     num_parallel_seg=$num_devices
