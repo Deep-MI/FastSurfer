@@ -291,6 +291,18 @@ class TestBrunSharesTheMachine:
         for args in received.values():
             assert "--py python3" in args and "--threads 2" in args and "--3T" in args
 
+    @pytest.mark.parametrize(
+        "gpus, parallel, device", [(1, "max", "auto"), (2, "max", "cuda:0,1"), (4, "2", "cuda:0,1")]
+    )
+    def test_segmentations_are_spread_over_the_detected_gpus(self, brun, tmp_path, gpus, parallel, device):
+        python = tmp_path / "python"
+        python.write_text(f"#!/bin/bash\necho {','.join(map(str, range(gpus)))}\n")
+        python.chmod(0o755)
+        _, out = brun("--py", str(python), "--parallel_seg", parallel, "--seg_only", "--debug")
+        assert f"found {gpus} device(s)" in out
+        # BSD seq ends the list with a separator
+        assert f"--device {device}" in [line.rstrip(",") for line in out.splitlines()]
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
