@@ -311,7 +311,7 @@ def smooth_aparc(surf, labels, cortex = None):
     # print("minlab: "+str(np.min(labels))+" maxlab: "+str(np.max(labels)))
 
     # set all labels inside cortex that are -1 or 0 to fill label
-    labels = labels.copy()
+    labels = np.array(labels, dtype=np.int32)
     fillonlylabel = np.max(labels) + 1
     labels[mask & (labels == -1)] = fillonlylabel
     labels[mask & (labels == 0)] = fillonlylabel
@@ -359,7 +359,7 @@ def smooth_aparc(surf, labels, cortex = None):
 def main(
         insurfname: str,
         inaparcname: str,
-        incortexname: str,
+        incortexname: str | None,
         outaparcname: str
 ) -> None:
     """
@@ -371,8 +371,8 @@ def main(
         Surface filepath and name of source.
     inaparcname : str
         Annotation filepath and name of source.
-    incortexname : str
-        Label filepath and name of source.
+    incortexname : str or None
+        Label filepath and name of source, or None to smooth all vertices.
     outaparcname : str
         Surface filepath and name of destination.
     """
@@ -381,10 +381,14 @@ def main(
     surf = fs.read_geometry(insurfname, read_metadata=True)
     print(f"Reading in annotation: {inaparcname} ...")
     aparc = fs.read_annot(inaparcname)
-    print(f"Reading in cortex label: {incortexname} ...")
-    cortex = fs.read_label(incortexname)
     # set labels (n) and triangles (n x 3)
     labels = aparc[0]
+    if incortexname is not None:
+        print(f"Reading in cortex label: {incortexname} ...")
+        cortex = fs.read_label(incortexname)
+    else:
+        print("No cortex label provided, smoothing all vertices ...")
+        cortex = None
     slabels = smooth_aparc(surf, labels, cortex)
     print(f"Outputting fixed annot: {outaparcname}")
     fs.write_annot(outaparcname, slabels, aparc[1], aparc[2])
